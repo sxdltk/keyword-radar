@@ -157,6 +157,15 @@ else
 fi
 echo "[upload] 推送到 $URL"
 
+# 远端已经有分支时，推到它上面，别平白多出一个分支
+REMOTE_BRANCHES="$(git ls-remote --heads origin 2>/dev/null | awk '{print $2}' | sed 's#refs/heads/##' | grep -v '^$' || true)"
+if [ -n "$REMOTE_BRANCHES" ] && ! echo "$REMOTE_BRANCHES" | grep -qx "$BRANCH"; then
+  ONLY="$(echo "$REMOTE_BRANCHES" | head -1)"
+  echo "[upload] 本地分支 $BRANCH 不在远端；远端现有：$(echo $REMOTE_BRANCHES | tr '\n' ' ')"
+  echo "[upload] 改推 $ONLY"
+  BRANCH="$ONLY"
+fi
+
 # 指向 GitHub 时先验一下 SSH 认证；--remote-url 自定义远端（本地镜像/自建 git）时跳过
 if [ -z "$REMOTE_URL" ]; then
   if ! ssh -T -o BatchMode=yes -i "${HOME}/.ssh/id_github" "git@${ALIAS}" 2>&1 | grep -q "successfully authenticated"; then
@@ -165,7 +174,7 @@ if [ -z "$REMOTE_URL" ]; then
   fi
 fi
 
-git push -u origin "$BRANCH"
+git push -u origin "HEAD:refs/heads/$BRANCH"
 rc=$?
 if [ $rc -eq 0 ]; then
   echo "[upload] 完成。"
