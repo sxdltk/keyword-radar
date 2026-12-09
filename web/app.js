@@ -478,12 +478,18 @@ $("#createEventBtn").addEventListener("click", async () => {
     }
     if (batch) {
       const names = (batch.events || []).map((e) => e.title);
-      let msg = "已拆成 " + batch.groups + " 个事件：" + names.join(" / ");
-      if ((batch.links || []).length) {
-        msg += "；互相关联：" + batch.links.map((l) => l.a_title + " ↔ " + l.b_title).join("，");
+      const links = batch.links || [];
+      // 一次拆出十几个主题时别把提示刷成一行账
+      const shown = names.slice(0, 5);
+      let msg = "已拆成 " + batch.groups + " 个事件：" + shown.join(" / ");
+      if (names.length > shown.length) msg += " 等 " + names.length + " 个主题";
+      if (links.length) {
+        const ls = links.slice(0, 3).map((l) => l.a_title + " ↔ " + l.b_title);
+        msg += "；互相关联：" + ls.join("，");
+        if (links.length > ls.length) msg += " 等 " + links.length + " 组";
       }
       hint.textContent = msg + " · 平台正在后台调查";
-      toast("自动分成 " + batch.groups + " 个事件，" + (batch.links || []).length + " 组关联", 4200);
+      toast("自动分成 " + batch.groups + " 个事件，" + links.length + " 组关联", 4200);
       EV.images.forEach((im) => { try { URL.revokeObjectURL(im.url); } catch (e) {} });
       EV.images = [];
       renderEventThumbs();
