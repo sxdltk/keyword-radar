@@ -133,7 +133,7 @@ def analyze_image_bytes(data: bytes, mime: str = "image/png", extra_text: str = 
     limit = int(settings.get("max_keywords") or 12)
     ocr = ocr_mod.ocr_image(data, lang)
     text = (extra_text or "") + "\n" + (ocr.get("text") or "")
-    kws = kw_mod.extract_keywords(text, topn=limit)
+    kws = kw_mod.extract_keywords(text, topn=limit, noisy=True)
     intents = kw_mod.detect_intents(text)
     summary = ""
     entities = []

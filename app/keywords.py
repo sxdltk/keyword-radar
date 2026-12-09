@@ -141,6 +141,136 @@ def _is_techy(token: str) -> bool:
     return False
 
 
+# --- OCR 拉丁噪声过滤 -----------------------------------------------------
+# 截图 OCR 经常把中文字形、图标、装饰字误认成拉丁字母，产出 "Sul"、"NE"、"GS"、
+# "ill ull"、"My.aree" 这类碎片。它们搜不出东西，还会让同一次上传的 10 张不同主题
+# 截图被揉成同一个事件。下面这套规则只对 OCR 文本生效（noisy=True），
+# 用户手打的文字照常走老路。
+
+# 已知技术词 / 品牌 / 常用短词：截图里出现这些拉丁词，基本都是真的内容
+KNOWN_TERMS = set(TECH_HINTS) | {
+    # 云 / 服务器 / 运维
+    "cloudflare", "webmin", "php", "mariadb", "sqlite", "caddy", "traefik", "haproxy",
+    "memcached", "minio", "nextcloud", "transmission", "qbittorrent", "deluge", "jellyfin",
+    "plex", "emby", "alist", "portainer", "synology", "truenas", "opnsense", "mikrotik",
+    "v2ray", "xray", "shadowsocks", "wireguard", "tailscale", "zerotier",
+    # 应用 / 站点
+    "ixibe", "apython", "translator", "deepl", "chatgpt", "gemini", "claude", "doubao",
+    "cursor", "vscode", "webstorm", "pycharm", "postman", "insomnia", "obsidian", "notion",
+    "typora", "logseq", "anki", "quasar", "affine", "appstore", "apkmirror", "f-droid",
+    "github", "gitlab", "gitee", "readme", "license", "changelog", "dockerfile", "makefile",
+    # 协议 / 格式 / 扩展
+    "email", "http", "https", "tcp", "udp", "dns", "cdn", "vpn", "ssh", "sftp", "ftp",
+    "smb", "nfs", "webdav", "ipv4", "ipv6", "ssl", "tls", "sql", "html", "css", "json",
+    "yaml", "toml", "xml", "csv", "markdown", "pdf", "epub", "png", "jpg", "jpeg", "gif",
+    "svg", "zip", "rar", "iso", "exe", "apk", "ipa", "crx", "wasm", "nvm", "nodejs",
+    # 硬件 / 品牌
+    "cpu", "gpu", "ram", "ssd", "hdd", "nvme", "nas", "san", "usb", "pcie", "router",
+    "mate", "xiaomi", "huawei", "iphone", "ipad", "macbook", "thinkpad", "intel", "amd",
+    # 金融 / 日常
+    "hsbc", "bochk", "icbc", "cmb", "citic", "visa", "mastercard", "paypal", "alipay",
+    "wechat", "weibo", "douyin", "bilibili", "zhihu", "xiaohongshu",
+    # 具体产品
+    "musicdl", "syncpilot", "crossdesk", "ifast", "bitwarden", "tailwind", "pip", "vue",
+}
+
+# 高频英文虚词 / 网页常见词：它们到处都有，不能用来判断"是不是同一件事"
+COMMON_EN = set(
+    "the a an and or of to in for on with is are was were be been being this that these those "
+    "it its as at by from not no but if then than so such can could would should will shall may "
+    "might must have has had do does did how what why when where which who whom i you he she "
+    "they we me my your his her our us them use used using get got make made new all any some "
+    "other more most very much many few own same too only also just like back even still way "
+    "thing things full free best top one two three four five six seven eight nine ten first "
+    "last next down over under out off up here there when which where whose why how that these "
+    "those been being comes take give see look want like well yet already always often "
+    "sometimes usually really quite very too so than then thus because since until unless while "
+    "both each other another such own my your our their his her mine ours yours itself "
+    "guide tips tricks review price cost buy sale discount offer deal order ship shipping "
+    "delivery service support contact about home page site link click view watch read "
+    "download upload share save edit delete add remove create update change set start stop "
+    "install setup upgrade follow join group team account profile password email phone number "
+    "address city country region world today yesterday tomorrow morning night weekend daily "
+    "welcome thanks thank hello hi hey sorry ok okay yes yeah nope maybe probably really "
+    "video video photo image music movie game app software hardware device program system "
+    "company business project team member people friend family baby shop store market sale "
+    "hot new best popular latest trending more less much many few"
+    .split()
+)
+
+# 全大写缩写：截图里最容易被 OCR 切碎的一类，只有名单里的才留
+ACRONYMS = {
+    "api", "sdk", "cli", "gui", "ide", "ram", "rom", "gpu", "cpu", "ssd", "hdd",
+    "nvme", "nas", "san", "usb", "lan", "wan", "vpn", "ssh", "ftp", "smb", "nfs", "cdn",
+    "dns", "tcp", "udp", "ssl", "tls", "sql", "php", "html", "css", "ocr", "rss",
+    "ipv4", "ipv6", "csv", "pdf", "png", "jpg", "svg", "zip", "rar", "iso", "exe", "apk", "ipa",
+    "ppt", "doc", "xls", "txt", "yml", "env", "ios", "mac", "llm", "gpt", "wasm", "html5",
+}
+
+_DOMAIN_RE = re.compile(r"^[a-z0-9]+(?:\.[a-z0-9]+)+$")
+_CAMEL_RE = re.compile(r"^[A-Z][a-z]{3,}$")
+_CAMEL_MIX_RE = re.compile(r"^[A-Z][a-z]+[A-Z][A-Za-z]*$")
+_CAMEL2_RE = re.compile(r"^[A-Z]{2}[a-z]{2,}$")
+
+
+def _is_known_latin(token: str) -> bool:
+    """这个拉丁词在已知词表里吗（品牌 / 技术名词 / 缩写）。"""
+    low = re.sub(r"[^a-z0-9]", "", (token or "").lower())
+    return bool(low) and (low in KNOWN_TERMS or low in ACRONYMS)
+
+
+def is_keyword_noise(token: str) -> bool:
+    """关键词层面的噪声判断：OCR 拉丁碎片 + 没有实义的英文短语。
+
+    "wove Ovorviow"、"Sul GOs" 这类短语整体是 OCR 拼出来的假词组，没有已知词就不该留下。
+    """
+    t = (token or "").strip()
+    if not t:
+        return True
+    if not re.search(r"[A-Za-z]", t):
+        return False                     # 中文词不归这里管
+    if is_latin_noise(t):
+        return True
+    parts = [p for p in t.split() if p]
+    if len(parts) > 1:
+        return not any(_is_known_latin(p) for p in parts)
+    return False
+
+
+def is_latin_noise(token: str) -> bool:
+    """这个拉丁词是不是 OCR 噪声碎片？返回 True 表示应当丢掉。
+
+    典型碎片：Sul / NE / GS / SII / BV / QD / ill ull / My.aree / ull COO
+    典型保留：Cloudflare / Webmin / PHP / PPT / HSBC / musicdl / SyncPilot
+    """
+    t = (token or "").strip().strip(".,;:!?()[]{}\"'`~")
+    if not t:
+        return True
+    if not re.search(r"[A-Za-z]", t):
+        return False                     # 中文词不归这里管
+    low = re.sub(r"[^a-z0-9]", "", t.lower())
+    if not low:
+        return True
+    if low in KNOWN_TERMS or low in ACRONYMS:
+        return False
+    parts = [p for p in t.split() if p]
+    if len(parts) > 1:
+        # 多词短语：有一个词站得住就留，否则整条当碎片
+        return not any(not is_latin_noise(p) for p in parts)
+    if _DOMAIN_RE.match(t.lower()):
+        labels = t.lower().split(".")
+        return len(labels[0]) < 3 or len(labels[-1]) < 3
+    if any(c.isdigit() for c in t):
+        return True                      # 带数字的零碎（X5 / Gl9e / O1）
+    if t.isupper():
+        return True                      # 全大写碎片：NE / GS / SII / MATTHEW
+    if _CAMEL_RE.match(t) or _CAMEL_MIX_RE.match(t) or _CAMEL2_RE.match(t):
+        return False                     # Cloudflare / Webmin / SyncPilot / GBweb
+    if t.islower():
+        return len(t) < 4                 # 3 个字母以内的小写基本都是碎片（sul / oye）
+    return True
+
+
 COMMON_ZH = set(
     "部署 配置 教程 镜像 源码 代码 连接池 容器 集群 报错 异常 排查 优化 性能 数据库 服务器 网络 权限 "
     "证书 日志 监控 告警 网关 代理 缓存 队列 消息 任务 定时 脚本 依赖 版本 升级 回滚 灰度 发布 测试 "
@@ -242,7 +372,12 @@ def classify_keyword(term: str, context: str = "") -> str:
     return "term"
 
 
-def extract_keywords(text: str, topn: int = 16) -> list:
+def extract_keywords(text: str, topn: int = 16, noisy: bool = False) -> list:
+    """抽取关键词。
+
+    noisy=True 表示文本来自 OCR（含识别噪声），此时会丢掉 "Sul"/"NE" 这类拉丁碎片；
+    用户手打的文字不要传 noisy，保留原样。
+    """
     text = normalize(text or "")
     if not text.strip():
         return []
@@ -250,6 +385,8 @@ def extract_keywords(text: str, topn: int = 16) -> list:
     display: dict = {}
 
     tokens = _en_tokens(text)
+    if noisy:
+        tokens = [t for t in tokens if not is_latin_noise(t)]
     freq = Counter(t.lower() for t in tokens)
     if freq:
         top = max(freq.values())
@@ -271,6 +408,11 @@ def extract_keywords(text: str, topn: int = 16) -> list:
     # 英文短语（docker compose / bad gateway / connection refused）
     for segment in SPLIT_RE.split(text):
         toks = re.findall(r"[A-Za-z][A-Za-z0-9+#._-]{1,31}", segment)
+        if noisy:
+            # 噪声模式：短语里必须含有已知词，否则 "Sul GOs"、"wove Ovorviow" 这种会混进来
+            toks = [t for t in toks if not is_latin_noise(t)]
+            known_parts = [t for t in toks if _is_known_latin(t)]
+            toks = known_parts
         for n in (2, 3):
             for i in range(len(toks) - n + 1):
                 span = toks[i : i + n]
@@ -351,6 +493,8 @@ def extract_keywords(text: str, topn: int = 16) -> list:
             # 连续 4 位以上数字基本是 OCR 噪声
             continue
         if OCR_NOISE_RE.match(t):
+            continue
+        if noisy and is_latin_noise(t):
             continue
         low = t.lower()
         if low in seen_lower:

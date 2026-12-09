@@ -88,6 +88,7 @@ DEPLOY.local.md
 docs/
 tests/.ui-batch-data/
 tests/fixtures/batch/
+tests/fixtures/batch10/
 EOF
 fi
 

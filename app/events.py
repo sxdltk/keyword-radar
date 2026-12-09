@@ -119,7 +119,8 @@ def _extract(clue_type: str, clue: str, image_bytes: bytes = None) -> dict:
     else:
         text = clue or ""
         ocr_text = ""
-    keywords = kw_mod.extract_keywords(text, topn=limit)
+    # 图片线索来自 OCR，会带 "Sul"/"NE" 这类拉丁碎片，按噪声模式过滤
+    keywords = kw_mod.extract_keywords(text, topn=limit, noisy=(clue_type == "image"))
     intents = kw_mod.detect_intents(text)
     if job_mod.detect(text):
         # 这是一份招聘 JD，不是找软件：换一条调查管线
@@ -246,7 +247,7 @@ def create_batch(
         stem = _file_stem(orig_name)
         # 文件名只用来找时间线索，不混进关键词（"Screenshot_xxx" 是噪声词）
         hint_text = text + ("\n" + stem if stem else "")
-        kws = kw_mod.extract_keywords(text, topn=limit)
+        kws = kw_mod.extract_keywords(text, topn=limit, noisy=True)
         if not kws and stem:
             kws = kw_mod.extract_keywords(stem, topn=limit) or [{"word": stem[:40], "score": 0.8, "type": "term"}]
         intents = kw_mod.detect_intents(text)
