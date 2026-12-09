@@ -1362,20 +1362,19 @@ async function loadHistory() {
   const tasks = data.tasks || [];
   const ledger = data.events || [];
   let html = "";
-  if (ledger.length) {
-    html += '<div class="card-head sub-head"><h2>事件台账</h2><span class="hint">' + ledger.length + " 个事件</span></div>";
-    html += ledger.map((e) => {
+  // 事件台账：所有事件（含已结案/已忽略），删了也会留档
+  html += '<div class="card-head sub-head"><h2>事件台账</h2><span class="hint">' + ledger.length + " 个事件</span></div>";
+  html += ledger.length ? ledger.map((e) => {
       const st = (e.detail || "").split(" · ")[0];
       return '<div class="hist-row"><span class="hist-kind">' + esc(st || "事件") + "</span>" +
         '<div class="t" style="flex:1;min-width:0"><b>' + esc(e.title || "") + "</b>" +
         '<div style="font-size:11px;color:#5d6577">' + new Date((e.at || 0) * 1000).toLocaleString() + "</div></div>" +
         (e.event_id ? '<button class="mini" data-hv-event="' + esc(e.event_id) + '">打开</button>' : "") +
         "</div>";
-    }).join("");
-  }
-  if (entries.length) {
-    html += '<div class="card-head sub-head"><h2>活动记录</h2><span class="hint">' + entries.length + " 条</span></div>";
-    html += entries.map((e) => {
+    }).join("") : '<div class="empty">还没有事件</div>';
+  // 活动记录：读过页面、改过关键词、结案、删除事件都记在这里
+  html += '<div class="card-head sub-head"><h2>活动记录</h2><span class="hint">' + entries.length + " 条</span></div>";
+  html += entries.length ? entries.map((e) => {
       const label = HIST_KIND[e.kind] || e.kind || "记录";
       const jump = e.event_id ? '<button class="mini" data-hv-event="' + esc(e.event_id) + '">打开事件</button>' : "";
       const link = e.url ? '<a class="mini" href="' + esc(e.url) + '" target="_blank" rel="noopener">打开页面</a>' : "";
@@ -1384,18 +1383,16 @@ async function loadHistory() {
         (e.detail ? '<div style="font-size:11.5px;color:var(--muted)">' + esc(e.detail) + "</div>" : "") +
         '<div style="font-size:11px;color:#5d6577">' + new Date((e.at || 0) * 1000).toLocaleString() + "</div></div>" +
         link + jump + "</div>";
-    }).join("");
-  }
-  if (tasks.length) {
-    html += '<div class="card-head sub-head"><h2>检索任务</h2></div>' + tasks.map((t) => {
+    }).join("") : '<div class="empty">还没有活动记录</div>';
+  // 检索任务：搜集台跑过的每一次检索
+  html += '<div class="card-head sub-head"><h2>检索任务</h2><span class="hint">' + tasks.length + " 条</span></div>";
+  html += tasks.length ? tasks.map((t) => {
       const kws = (t.keywords || []).map((k) => (k.word || k)).slice(0, 6).join("、");
       return '<div class="hist"><span class="dot ' + esc(t.status) + '"></span>' +
         '<div class="t"><b>' + esc(t.title || t.id) + "</b><div>" + new Date((t.created_at || 0) * 1000).toLocaleString() + " · " + esc(kws) + "</div></div>" +
         '<button class="mini" data-open="' + esc(t.id) + '">打开</button>' +
         '<button class="mini" data-del="' + esc(t.id) + '">删除</button></div>';
-    }).join("");
-  }
-  if (!html) html = '<div class="empty">还没有历史记录</div>';
+    }).join("") : '<div class="empty">还没有检索任务（在「搜集台」跑一次检索就会出现在这里）</div>';
   box.innerHTML = html;
   box.querySelectorAll("[data-hv-event]").forEach((b) => b.addEventListener("click", () => {
     gotoConsole(b.dataset.hvEvent);
