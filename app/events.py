@@ -1,0 +1,657 @@
+"""事件工作台：线索 -> 自动调查 -> 生成报告 -> 送达 -> 等我处理 -> 结案。"""
+from __future__ import annotations
+
+import os
+import re
+import threading
+import time
+import uuid
+
+from app import cluster as cluster_mod
+from app import collect as collect_mod
+from app import job as job_mod
+from app import keywords as kw_mod
+from app import llm as llm_mod
+from app import notify as notify_mod
+from app import ocr as ocr_mod
+from app import reader as reader_mod
+from app.config import UPLOAD_DIR, get_settings
+from app.store import (
+    EVENT_STATUS_LABELS,
+    add_event_image,
+    add_event_log,
+    create_event,
+    get_event,
+    list_event_images,
+    list_event_log,
+    list_events,
+    mark_notification_read,
+    update_event,
+)
+
+# 批量上传时多个事件同时调查会抢内存，限制同时进行的调查数
+try:
+    _INVESTIGATE_SLOTS = max(1, int(os.environ.get("KR_BATCH_CONCURRENCY", "2") or 2))
+except Exception:
+    _INVESTIGATE_SLOTS = 2
+_INVESTIGATE_SEM = threading.Semaphore(_INVESTIGATE_SLOTS)
+
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+               ".gif": "image/gif", ".webp": "image/webp"}
+
+
+def _file_stem(name: str) -> str:
+    """文件名去扩展名，顺带把下划线换成空格（截图名多是 Screenshot_2024-05-13_14-32）。"""
+    n = (name or "").strip().rsplit("/", 1)[-1]
+    for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"):
+        if n.lower().endswith(ext):
+            n = n[: -len(ext)]
+            break
+    n = n.replace("_", " ")
+    # Screenshot_2024-05-13_14-32-00 -> Screenshot 2024-05-13 14:32:00
+    n = re.sub(r"(\d{1,2})-(\d{2})-(\d{2})", r"\1:\2:\3", n)
+    return n.strip()
+
+
+def _save_image(data: bytes, stem: str) -> tuple:
+    """保存截图并返回 (文件名, content-type)。"""
+    ext = ".png"
+    if data[:3] == b"\xff\xd8\xff":
+        ext = ".jpg"
+    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        ext = ".webp"
+    elif data[:6] in (b"GIF87a", b"GIF89a"):
+        ext = ".gif"
+    name = stem + ext
+    try:
+        (UPLOAD_DIR / name).write_bytes(data)
+    except Exception:
+        return "", ""
+    return name, IMAGE_TYPES.get(ext, "image/png")
+
+STATUS_OPEN = "open"
+STATUS_INVESTIGATING = "investigating"
+STATUS_AWAITING = "awaiting_action"
+STATUS_RESOLVED = "resolved"
+STATUS_DISMISSED = "dismissed"
+
+TYPE_ORDER = ("deployment", "tutorial", "source_code", "software", "package", "model", "video", "discussion", "docs", "web")
+
+# 岗位 JD 线索只查「学习资料」类渠道，不查包仓库——查包对求职毫无意义
+JOB_SOURCES = ("bilibili", "juejin", "csdn", "bing", "stackoverflow", "hackernews")
+
+
+def auto_title(keywords: list, clue: str) -> str:
+    words = [(k.get("word") if isinstance(k, dict) else str(k)) for k in (keywords or [])]
+    words = [w for w in words if w][:4]
+    if words:
+        return " / ".join(words)
+    head = " ".join((clue or "").split())[:40]
+    return head or "未命名线索"
+
+
+def _extract(clue_type: str, clue: str, image_bytes: bytes = None) -> dict:
+    """从线索里提取关键词与意图。"""
+    settings = get_settings()
+    limit = int(settings.get("max_keywords") or 12)
+    lang = settings.get("ocr_lang") or "chi_sim+eng"
+    ocr_text = ""
+    image_path = ""
+    if clue_type == "image" and image_bytes:
+        name = "event_" + str(int(time.time() * 1000)) + ".png"
+        try:
+            (UPLOAD_DIR / name).write_bytes(image_bytes)
+            image_path = name
+        except Exception:
+            image_path = ""
+        ocr = ocr_mod.ocr_image(image_bytes, lang)
+        ocr_text = ocr.get("text") or ""
+        text = ocr_text
+    elif clue_type == "url":
+        text = ""
+        try:
+            page = reader_mod.fetch_page(clue)
+            text = (page.get("title") or "") + "\n" + (page.get("text") or "")
+            ocr_text = (page.get("text") or "")[:6000]
+        except Exception as exc:
+            text = clue
+            ocr_text = ""
+    else:
+        text = clue or ""
+        ocr_text = ""
+    keywords = kw_mod.extract_keywords(text, topn=limit)
+    intents = kw_mod.detect_intents(text)
+    if job_mod.detect(text):
+        # 这是一份招聘 JD，不是找软件：换一条调查管线
+        intents = list(dict.fromkeys(list(intents) + ["job"]))
+    if llm_mod.available() and text:
+        try:
+            cloud = llm_mod.analyze_text(text[:6000])
+            merged = list(keywords)
+            seen = {k["word"].lower() for k in keywords}
+            for k in cloud.get("keywords") or []:
+                w = str(k.get("word") or "").strip()
+                if w and w.lower() not in seen:
+                    merged.append({"word": w, "score": float(k.get("score") or 0.6), "type": k.get("type") or "term"})
+                    seen.add(w.lower())
+            merged.sort(key=lambda x: -float(x.get("score") or 0))
+            keywords = merged[:limit]
+            intents = list(dict.fromkeys(intents + list(cloud.get("intents") or [])))
+        except Exception:
+            pass
+    return {"keywords": keywords, "intents": intents, "ocr_text": ocr_text, "image_path": image_path}
+
+
+def create_from_clue(
+    clue_type: str = "text",
+    clue: str = "",
+    image_bytes: bytes = None,
+    sources: list = None,
+    priority: str = "normal",
+    due_at: float = 0,
+    title: str = "",
+    custom: str = "",
+) -> dict:
+    """登记线索并立即开始自动调查。"""
+    if clue_type not in ("text", "image", "url"):
+        clue_type = "text"
+    extracted = _extract(clue_type, clue, image_bytes)
+    if not extracted["keywords"]:
+        raise ValueError("没能从线索里提取到关键词，请补充描述或换一张更清晰的截图")
+    final_title = (title or "").strip() or auto_title(extracted["keywords"], clue)
+    eid = create_event(
+        title=final_title,
+        clue_type=clue_type,
+        clue=clue[:4000],
+        ocr_text=extracted["ocr_text"][:8000],
+        image_path=extracted["image_path"],
+        keywords=extracted["keywords"],
+        sources=sources or [],
+        intents=extracted["intents"],
+        status=STATUS_OPEN,
+        priority=priority if priority in ("low", "normal", "high", "urgent") else "normal",
+        due_at=due_at or 0,
+        stage="排队中",
+    )
+    add_event_log(eid, "created", "线索已登记：%s（%d 个关键词）" % (final_title, len(extracted["keywords"])))
+    if custom:
+        add_event_log(eid, "custom", "自定义检索要求：" + custom[:200])
+    start_investigation(eid, custom=custom)
+    return get_event(eid)
+
+
+def link_related(eid_a: str, eid_b: str, reason: str = "", tokens=None) -> None:
+    """建立双向引用：A 里提到 B，B 里也提到 A。"""
+    tokens = list(tokens or [])
+    for self_id, other_id in ((eid_a, eid_b), (eid_b, eid_a)):
+        ev = get_event(self_id)
+        if not ev:
+            continue
+        rel = list(ev.get("related") or [])
+        if any(isinstance(x, dict) and x.get("id") == other_id for x in rel):
+            continue
+        other = get_event(other_id) or {}
+        rel.append({
+            "id": other_id,
+            "title": other.get("title") or "",
+            "reason": reason,
+            "tokens": tokens[:6],
+        })
+        update_event(self_id, related=rel)
+
+
+def _norm_images(images) -> list:
+    """图片入参统一成 [(bytes, 文件名), ...]；文件名里常常带时间戳，是重要线索。"""
+    out = []
+    for it in images or []:
+        if isinstance(it, dict):
+            data, name = it.get("data") or b"", it.get("name") or it.get("filename") or ""
+        elif isinstance(it, (tuple, list)):
+            data = it[0] if it else b""
+            name = it[1] if len(it) > 1 else ""
+        else:
+            data, name = it or b""
+        if data:
+            out.append((data, str(name or "")))
+    return out
+
+
+def create_batch(
+    images=None,
+    texts=None,
+    sources: list = None,
+    priority: str = "normal",
+    custom: str = "",
+    title: str = "",
+) -> dict:
+    """批量登记线索：OCR -> 自动分组 -> 建事件 -> 组间双向引用 -> 并行调查。
+
+    images: [bytes, ...]   截图
+    texts:  [str, ...]     文字线索（每行一条）
+    """
+    images = _norm_images(images)
+    texts = [(t or "").strip() for t in (texts or []) if (t or "").strip()]
+    if not images and not texts:
+        raise ValueError("没有收到任何线索")
+    batch_id = uuid.uuid4().hex[:12]
+    settings = get_settings()
+    limit = int(settings.get("max_keywords") or 12)
+    lang = settings.get("ocr_lang") or "chi_sim+eng"
+
+    items = []
+    for i, (data, orig_name) in enumerate(images):
+        name, ctype = _save_image(data, "batch%s_%d" % (batch_id, i))
+        ocr = ocr_mod.ocr_image(data, lang)
+        text = ocr.get("text") or ""
+        stem = _file_stem(orig_name)
+        # 文件名只用来找时间线索，不混进关键词（"Screenshot_xxx" 是噪声词）
+        hint_text = text + ("\n" + stem if stem else "")
+        kws = kw_mod.extract_keywords(text, topn=limit)
+        if not kws and stem:
+            kws = kw_mod.extract_keywords(stem, topn=limit) or [{"word": stem[:40], "score": 0.8, "type": "term"}]
+        intents = kw_mod.detect_intents(text)
+        if job_mod.detect(text):
+            intents = list(dict.fromkeys(list(intents) + ["job"]))
+        items.append({
+            "index": i, "kind": "image", "text": text, "keywords": kws,
+            "time_hint": cluster_mod.extract_time_hint(hint_text),
+            "intents": intents, "image_path": name, "image_type": ctype,
+            "image_name": orig_name or ("截图 %d" % (i + 1)),
+        })
+    for j, t in enumerate(texts):
+        kws = kw_mod.extract_keywords(t, topn=limit)
+        intents = kw_mod.detect_intents(t)
+        if job_mod.detect(t):
+            intents = list(dict.fromkeys(list(intents) + ["job"]))
+        items.append({
+            "index": len(images) + j, "kind": "text", "text": t, "keywords": kws,
+            "time_hint": cluster_mod.extract_time_hint(t),
+            "intents": intents, "image_path": "", "image_type": "", "image_name": "",
+        })
+
+    # 云端模型可用时补一版关键词
+    if llm_mod.available():
+        for it in items:
+            if not it["text"]:
+                continue
+            try:
+                cloud = llm_mod.analyze_text(it["text"][:4000])
+            except Exception:
+                continue
+            seen = {k["word"].lower() for k in it["keywords"]}
+            for k in cloud.get("keywords") or []:
+                w = str(k.get("word") or "").strip()
+                if w and w.lower() not in seen:
+                    it["keywords"].append({"word": w, "score": float(k.get("score") or 0.6), "type": "term"})
+                    seen.add(w.lower())
+            it["intents"] = list(dict.fromkeys(list(it["intents"]) + list(cloud.get("intents") or [])))
+            it["keywords"].sort(key=lambda x: -float(x.get("score") or 0))
+            it["keywords"] = it["keywords"][:limit]
+
+    res = cluster_mod.group(items)
+    groups = res["groups"]
+    relations = res["relations"]
+
+    # ---- 建事件 ----
+    ev_ids = []
+    for g in groups:
+        members = [items[i] for i in g["members"]]
+        kws = g["keywords"]
+        intents = []
+        for m in members:
+            for it in m["intents"]:
+                if it not in intents:
+                    intents.append(it)
+        has_image = any(m["image_path"] for m in members)
+        ocr_text = "\n".join((m["text"] or "") for m in members if m["text"])[:8000]
+        clue_text = "\n".join(m["text"] for m in members if m["kind"] == "text")[:4000]
+        gtitle = (title or "").strip() if len(groups) == 1 else ""
+        gtitle = gtitle or g["title"]
+        eid = create_event(
+            title=gtitle,
+            clue_type="image" if has_image else "text",
+            clue=clue_text,
+            ocr_text=ocr_text,
+            image_path=next((m["image_path"] for m in members if m["image_path"]), ""),
+            keywords=kws,
+            sources=sources or [],
+            intents=intents,
+            status=STATUS_OPEN,
+            priority=priority if priority in ("low", "normal", "high", "urgent") else "normal",
+            due_at=0,
+            stage="排队中",
+            related=[],
+            batch=batch_id,
+            time_hint=(g["time_hint"] or {}).get("label", ""),
+        )
+        for ordi, m in enumerate(members):
+            if m["image_path"]:
+                add_event_image(eid, m["image_path"], ordi, m["image_name"])
+        add_event_log(
+            eid, "created",
+            "批量线索已登记：%d 张截图合并为 1 个事件（%s）" % (len(members), "、".join(
+                cluster_mod.word_list(kws)[:4])),
+        )
+        if (g["time_hint"] or {}).get("label"):
+            add_event_log(eid, "detected", "时间线索：" + g["time_hint"]["label"])
+        ev_ids.append(eid)
+
+    # ---- 组间双向引用 ----
+    for r in relations:
+        a = ev_ids[r["a"]]
+        b = ev_ids[r["b"]]
+        link_related(a, b, r.get("reason") or "", r.get("tokens") or [])
+        add_event_log(a, "related", "与《%s》互相关联：%s" % (
+            (get_event(b) or {}).get("title") or b, r.get("reason") or ""))
+        add_event_log(b, "related", "与《%s》互相关联：%s" % (
+            (get_event(a) or {}).get("title") or a, r.get("reason") or ""))
+
+    # ---- 调查 ----
+    for eid in ev_ids:
+        start_investigation(eid, custom=custom, batch_mode=len(ev_ids) > 1)
+
+    return {
+        "batch": batch_id,
+        "groups": len(groups),
+        "items": len(items),
+        "relations": len(relations),
+        "events": [get_event(eid) for eid in ev_ids],
+        "links": [
+            {
+                "a": ev_ids[r["a"]], "b": ev_ids[r["b"]],
+                "a_title": (get_event(ev_ids[r["a"]]) or {}).get("title") or "",
+                "b_title": (get_event(ev_ids[r["b"]]) or {}).get("title") or "",
+                "reason": r.get("reason") or "", "tokens": r.get("tokens") or [],
+            }
+            for r in relations
+        ],
+    }
+
+
+def start_investigation(eid: str, custom: str = "", batch_mode: bool = False) -> None:
+    threading.Thread(target=_investigate, args=(eid, custom, batch_mode), daemon=True).start()
+
+
+def _investigate(eid: str, custom: str = "", batch_mode: bool = False) -> None:
+    ev = get_event(eid)
+    if not ev:
+        return
+    update_event(eid, status=STATUS_INVESTIGATING, progress=2, stage="开始检索", error="")
+    add_event_log(eid, "investigating", "平台开始自动调查")
+
+    # 老事件可能是在旧策略下登记的，这里按线索原文重新判定一次线索类型
+    intents = list(ev.get("intents") or [])
+    clue_text = ev.get("ocr_text") or ev.get("clue") or ""
+    if "job" not in intents and job_mod.detect(clue_text):
+        intents = list(dict.fromkeys(intents + ["job"]))
+        update_event(eid, intents=intents)
+        add_event_log(eid, "detected", "识别为岗位 JD，改用岗位评估流程")
+
+    def on_progress(progress: int, stage: str) -> None:
+        update_event(eid, progress=progress, stage=stage)
+
+    workers = None
+    if batch_mode:
+        from app.config import MAX_WORKERS
+
+        # 批量上传时多个事件同时调查，压低单事件并发度，别把内存打满
+        workers = max(2, min(MAX_WORKERS, 6))
+    try:
+        with _INVESTIGATE_SEM:
+            if "job" in intents:
+                result = _run_job_research(ev, custom, on_progress, workers)
+            else:
+                result = collect_mod.run_collection(
+                    keywords=ev.get("keywords") or [],
+                    custom_text=custom,
+                    sources=ev.get("sources") or [],
+                    intents=ev.get("intents") or [],
+                    title=ev.get("title") or "",
+                    on_progress=on_progress,
+                    workers=workers,
+                )
+    except Exception as exc:
+        update_event(eid, status=STATUS_AWAITING, error=str(exc)[:300], stage="调查失败", progress=100)
+        add_event_log(eid, "error", "调查失败：" + str(exc)[:200])
+        notify_mod.notify(eid, "调查失败 · " + (ev.get("title") or ""), "检索过程中出现错误：" + str(exc)[:200], kind="error")
+        return
+
+    digest, summary = build_digest(ev, result)
+    update_event(
+        eid,
+        status=STATUS_AWAITING,
+        progress=100,
+        stage="报告已送达，等待你处理",
+        report=result,
+        digest=digest,
+        summary=summary,
+        notified_at=time.time(),
+        error="",
+    )
+    add_event_log(
+        eid,
+        "reported",
+        "调查完成：%d 条资料，报告已送达，等待你正式处理" % len(result.get("hits") or []),
+    )
+    notify_mod.notify(
+        eid,
+        "报告已送达 · " + (ev.get("title") or ""),
+        summary,
+        kind="report",
+    )
+
+
+def _run_job_research(ev: dict, custom: str, on_progress=None, workers=None) -> dict:
+    """岗位线索调查：不查包仓库，改查这个岗位要学什么、找什么参考。"""
+    parsed = job_mod.parse(ev.get("ocr_text") or ev.get("clue") or "")
+    plan = job_mod.learning_plan(parsed)
+    topics = []
+    for item in plan:
+        for t in item.get("topics") or []:
+            if t not in topics:
+                topics.append(t)
+    topics = topics[:8]
+    if not topics:
+        topics = [((parsed.get("role") or "岗位") + " 能力 准备").strip()]
+    kws = [{"word": t, "score": 1.0, "type": "term", "weight": 1.0, "count": 1} for t in topics]
+    result = collect_mod.run_collection(
+        keywords=kws,
+        custom_text=custom,
+        sources=list(JOB_SOURCES),
+        intents=["job"],
+        title=ev.get("title") or "",
+        on_progress=on_progress,
+        workers=workers,
+    )
+    # 岗位报告不出现「安装命令 / 下载地址」这种对求职没用的东西
+    result["software"] = {"installs": [], "downloads": []}
+    result["job"] = {
+        "parsed": {k: v for k, v in parsed.items() if k != "raw"},
+        "assessment": job_mod.assess(parsed),
+        "plan": plan,
+        "prep": job_mod.preparation(parsed),
+    }
+    return result
+
+
+def build_digest(ev: dict, result: dict) -> tuple:
+    """生成报告正文(markdown)与一句话结论。"""
+    if "job" in (ev.get("intents") or []) or job_mod.detect(ev.get("ocr_text") or ev.get("clue") or ""):
+        parsed = job_mod.parse(ev.get("ocr_text") or ev.get("clue") or "")
+        return job_mod.build_digest(ev, parsed, result.get("hits") or [])
+    hits = result.get("hits") or []
+    groups = result.get("groups") or {}
+    software = result.get("software") or {}
+    stats = result.get("stats") or {}
+    kws = ev.get("keywords") or []
+    kw_text = "、".join((k.get("word") if isinstance(k, dict) else str(k)) for k in kws[:8]) or "-"
+
+    counts = {}
+    for h in hits:
+        counts[h.get("type")] = counts.get(h.get("type"), 0) + 1
+    type_text = " / ".join(
+        "%s %d" % (label, counts.get(key, 0))
+        for key, label in (
+            ("deployment", "部署"), ("tutorial", "教程"), ("source_code", "源码"),
+            ("package", "软件包"), ("model", "模型"), ("video", "视频"), ("discussion", "问答"), ("web", "网页"),
+        )
+        if counts.get(key)
+    ) or "无"
+
+    lines = []
+    lines.append("# 调查报告 · " + (ev.get("title") or ev.get("id") or ""))
+    lines.append("")
+    lines.append("- 线索类型: " + str(ev.get("clue_type") or "text"))
+    lines.append("- 关键词: " + kw_text)
+    lines.append("- 素材条数: %d" % len(hits))
+    lines.append("- 分布: " + type_text)
+    lines.append("- 渠道: " + ", ".join((stats.get("per_source") or {}).keys()))
+    lines.append("")
+    if ev.get("clue_type") == "url" and ev.get("clue"):
+        lines.append("## 线索链接")
+        lines.append("")
+        lines.append(str(ev["clue"]))
+        lines.append("")
+    if ev.get("ocr_text"):
+        lines.append("## 线索原文（节选）")
+        lines.append("")
+        lines.append("    " + str(ev["ocr_text"])[:1200].replace("\n", "\n    "))
+        lines.append("")
+    related = ev.get("related") or []
+    if related:
+        lines.append("## 相关主题")
+        lines.append("")
+        for r in related:
+            if not isinstance(r, dict):
+                continue
+            note = "（%s）" % r.get("reason") if r.get("reason") else ""
+            lines.append("- **" + str(r.get("title") or r.get("id") or "") + "**" + note)
+        lines.append("")
+    if software.get("installs"):
+        lines.append("## 获取软件 / 安装命令")
+        lines.append("")
+        for item in software["installs"][:15]:
+            cmd = item.get("command")
+            title = item.get("title") or ""
+            url = item.get("url") or ""
+            note = item.get("note") or ""
+            line = "- `" + str(cmd) + "`"
+            if title:
+                line += " — [" + title + "]" + ("(" + url + ")" if url else "")
+            if note:
+                line += "\n  - " + str(note)
+            lines.append(line)
+        lines.append("")
+    if software.get("downloads"):
+        lines.append("## 源码仓库发布包")
+        lines.append("")
+        for d in software["downloads"][:6]:
+            lines.append("- **" + str(d.get("repo")) + "** " + str(d.get("tag") or "") + " " + str(d.get("url") or ""))
+        lines.append("")
+    for key in TYPE_ORDER:
+        items = groups.get(key) or []
+        if not items:
+            continue
+        label = {"deployment": "部署", "tutorial": "教程", "source_code": "源码", "software": "软件下载",
+                 "package": "软件包", "model": "模型/数据集", "video": "视频教程", "discussion": "问答讨论",
+                 "docs": "文档", "web": "网页"}.get(key, key)
+        lines.append("## " + label + "（" + str(len(items)) + "）")
+        lines.append("")
+        for it in items[:12]:
+            extra = ("  匹配：" + "、".join(it.get("matched") or [])) if it.get("matched") else ""
+            lines.append("- [" + str(it.get("title")) + "](" + str(it.get("url")) + ")  _(" + str(it.get("source")) + ")_" + extra)
+            if it.get("snippet"):
+                lines.append("  - " + str(it["snippet"])[:150])
+        lines.append("")
+    digest = "\n".join(lines)
+
+    top = [h.get("title") for h in hits[:3]]
+    summary = "共 %d 条相关资料（%s），覆盖 %d 个渠道。" % (len(hits), type_text, len(stats.get("per_source") or {}))
+    if top:
+        summary += " 重点：" + "；".join(str(t)[:40] for t in top)
+    rel = ev.get("related") or []
+    if rel:
+        summary += " 关联主题 %d 个：%s。" % (
+            len(rel), "、".join(str(r.get("title") or "")[:16] for r in rel[:3] if isinstance(r, dict)))
+    if llm_mod.available():
+        try:
+            brief = llm_mod.summarize(digest[:8000], ev.get("clue") or "", max_bullets=4)
+            if brief.get("summary"):
+                summary = brief["summary"] + "（共 %d 条资料）" % len(hits)
+        except Exception:
+            pass
+    return digest, summary
+
+
+def resolve_event(eid: str, note: str = "", status: str = STATUS_RESOLVED) -> dict:
+    ev = get_event(eid)
+    if not ev:
+        raise ValueError("事件不存在")
+    if status not in (STATUS_RESOLVED, STATUS_DISMISSED):
+        status = STATUS_RESOLVED
+    update_event(
+        eid,
+        status=status,
+        resolved_at=time.time(),
+        resolution=note or "",
+        read_at=time.time(),
+        stage="已结案" if status == STATUS_RESOLVED else "已忽略",
+    )
+    add_event_log(
+        eid,
+        "resolved" if status == STATUS_RESOLVED else "dismissed",
+        ("已处理并结案" if status == STATUS_RESOLVED else "已忽略") + (("：" + note) if note else ""),
+    )
+    notify_mod.notify(
+        eid,
+        ("已结案 · " if status == STATUS_RESOLVED else "已忽略 · ") + (ev.get("title") or ""),
+        (note or "事件已关闭")[:200],
+        kind="closed",
+    )
+    return get_event(eid)
+
+
+def rerun_event(eid: str) -> dict:
+    """按当前策略重新调查（线索没变，报告重跑）。"""
+    ev = get_event(eid)
+    if not ev:
+        raise ValueError("事件不存在")
+    update_event(eid, status=STATUS_OPEN, progress=0, stage="重新调查中", report={}, digest="", summary="", error="")
+    add_event_log(eid, "rerun", "按当前策略重新调查")
+    start_investigation(eid)
+    return get_event(eid)
+
+
+def reopen_event(eid: str) -> dict:
+    ev = get_event(eid)
+    if not ev:
+        raise ValueError("事件不存在")
+    update_event(eid, status=STATUS_AWAITING, resolved_at=0, stage="报告已送达，等待你处理")
+    add_event_log(eid, "reopened", "事件被重新打开，等待处理")
+    return get_event(eid)
+
+
+def mark_read(eid: str) -> dict:
+    ev = get_event(eid)
+    if not ev:
+        raise ValueError("事件不存在")
+    update_event(eid, read_at=time.time())
+    mark_notification_read()
+    return get_event(eid)
+
+
+def detail(eid: str) -> dict:
+    ev = get_event(eid)
+    if not ev:
+        raise ValueError("事件不存在")
+    ev["log"] = list_event_log(eid)
+    ev["images"] = list_event_images(eid)
+    return ev
+
+
+def overview() -> dict:
+    events = list_events()
+    buckets = {k: 0 for k in ("open", "investigating", "awaiting_action", "resolved", "dismissed")}
+    for ev in events:
+        buckets[ev.get("status")] = buckets.get(ev.get("status"), 0) + 1
+    return {"total": len(events), "buckets": buckets, "labels": EVENT_STATUS_LABELS}

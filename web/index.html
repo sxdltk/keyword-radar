@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>关键词雷达 · 截图关键词情报台</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">◈</span>
+    <div>
+      <div class="title">关键词雷达 <span class="sub">Keyword Radar</span></div>
+      <div class="tagline">给一条线索，平台去查，查完推报告给你，等你结案</div>
+    </div>
+  </div>
+  <nav class="tabs">
+    <button class="tab active" data-view="console">事件台</button>
+    <button class="tab" data-view="main">搜集台</button>
+    <button class="tab" data-view="history">历史</button>
+    <button class="tab" data-view="favorites">收藏</button>
+    <button class="tab" data-view="settings">设置</button>
+  </nav>
+  <div class="top-right">
+    <button class="bell" id="bellBtn" title="收件箱">🔔<span class="badge hidden" id="unreadBadge">0</span></button>
+    <div class="status" id="engineStatus">检测中…</div>
+  </div>
+</header>
+
+<main>
+  <section class="view" id="view-console">
+    <div class="card create-card">
+      <div class="card-head">
+        <h2>登记线索</h2>
+        <div class="switcher">
+          <button class="sw active" data-clue="text">文字</button>
+          <button class="sw" data-clue="image">截图</button>
+          <button class="sw" data-clue="url">链接</button>
+        </div>
+      </div>
+      <div class="clue-mode" id="clue-text">
+        <textarea id="clueText" rows="3" placeholder="描述要调查的事：报错信息、想找的方案、一个可疑现象…"></textarea>
+      </div>
+      <div class="clue-mode hidden" id="clue-image">
+        <div class="drop" id="eventDrop">
+          <div class="drop-inner">
+            <div class="drop-icon">🖼️</div>
+            <div class="drop-title">拖拽截图到这里 / 点击选择 / Ctrl+V 粘贴</div>
+            <div class="drop-hint">一次可以选多张（Shift 多选、或一次拖多张进来）。<br>平台会自动 OCR，按主题把截图分组，组与组之间互相引用</div>
+          </div>
+          <input type="file" id="eventFile" accept="image/*" multiple hidden>
+        </div>
+        <div class="thumbs hidden" id="eventThumbs"></div>
+      </div>
+      <div class="clue-mode hidden" id="clue-url">
+        <input id="clueUrl" placeholder="https://… 需要调查的页面或文档">
+        <div class="hint">平台会先读这个页面，抓住其中的技术线索再展开检索</div>
+      </div>
+      <div class="row">
+        <label class="mini-field">优先级
+          <select id="evPriority">
+            <option value="low">低</option>
+            <option value="normal" selected>普通</option>
+            <option value="high">高</option>
+            <option value="urgent">紧急</option>
+          </select>
+        </label>
+        <label class="mini-field">搜集渠道
+          <select id="evSources"><option value="">全部渠道</option></select>
+        </label>
+        <label class="mini-field">补充要求
+          <input id="evCustom" placeholder="site:github.com xxx 或 @github 源码">
+        </label>
+      </div>
+      <div class="actions">
+        <button class="btn primary" id="createEventBtn">登记并开始调查</button>
+        <span class="hint" id="createHint">后台自动调查，完成后把报告推送到收件箱。多张截图会自动分组，组间互相引用</span>
+      </div>
+    </div>
+
+    <div class="console-grid">
+      <div class="card list-card">
+        <div class="card-head"><h2>事件</h2><button class="btn ghost small" id="refreshEvents">刷新</button></div>
+        <div class="filter-row" id="evFilters"></div>
+        <div id="evList" class="ev-list"><div class="empty">还没有事件</div></div>
+      </div>
+      <div class="card detail-card" id="evDetail"><div class="empty">从左侧选一个事件，查看调查过程与报告</div></div>
+    </div>
+  </section>
+
+  <section class="view hidden" id="view-main">
+    <div class="grid">
+      <div class="card input-card">
+        <div class="card-head">
+          <h2>1 · 投喂素材</h2>
+          <div class="switcher">
+            <button class="sw active" data-mode="image">截图</button>
+            <button class="sw" data-mode="text">文字</button>
+          </div>
+        </div>
+
+        <div class="mode" id="mode-image">
+          <div class="drop" id="drop">
+            <div class="drop-inner">
+              <div class="drop-icon">🖼️</div>
+              <div class="drop-title">拖拽截图到这里 / 点击选择</div>
+              <div class="drop-hint">也可直接 Ctrl+V 粘贴剪贴板截图，或在输入框里粘贴图片</div>
+            </div>
+            <input type="file" id="fileInput" accept="image/*" hidden>
+          </div>
+          <div class="preview hidden" id="preview">
+            <img id="previewImg" alt="预览">
+            <div class="preview-meta">
+              <div id="previewName">—</div>
+              <button class="btn ghost small" id="clearImage">移除</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="mode hidden" id="mode-text">
+          <textarea id="textInput" rows="8" placeholder="粘贴一段话、一条报错、一个技术名词……&#10;&#10;例如：&#10;ERROR 502 Bad Gateway nginx upstream prematurely closed connection&#10;或者：想找 FastAPI 在 K8s 上的部署教程和源码"></textarea>
+        </div>
+
+        <div class="actions">
+          <button class="btn primary" id="analyzeBtn">识别关键词</button>
+          <span class="hint" id="analyzeHint">本地 OCR + 中文分词，云端模型可插拔</span>
+        </div>
+      </div>
+
+      <div class="card keyword-card">
+        <div class="card-head">
+          <h2>2 · 关键词</h2>
+          <span class="pill" id="kwCount">0</span>
+        </div>
+        <div class="chips" id="kwChips"><div class="empty">识别结果会出现在这里，可删可增</div></div>
+        <div class="add-row">
+          <input id="kwInput" placeholder="手动补一个关键词，回车添加">
+          <button class="btn small" id="addKw">添加</button>
+        </div>
+        <div class="intent-row" id="intentRow"></div>
+
+        <div class="card-head sub-head">
+          <h2>3 · 搜集渠道</h2>
+          <button class="btn ghost small" id="toggleAll">全选/全不选</button>
+        </div>
+        <div class="sources" id="sourceList"></div>
+
+        <label class="field">
+          <span>自定义要搜集的内容（每行一条）</span>
+          <textarea id="customInput" rows="3" placeholder="直接写关键词，或写原始检索式（如 site:github.com xxx）&#10;用 @渠道 前缀可定向，例如 @github fastapi 源码"></textarea>
+        </label>
+
+        <div class="actions">
+          <button class="btn primary big" id="collectBtn">开始搜集</button>
+          <div class="progress hidden" id="progress">
+            <div class="bar"><span id="progressBar"></span></div>
+            <div class="stage" id="progressStage"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card results-card hidden" id="resultsCard">
+      <div class="card-head">
+        <h2>4 · 情报结果</h2>
+        <div class="export-row">
+          <a class="btn ghost small" id="expMd" target="_blank">Markdown</a>
+          <a class="btn ghost small" id="expJson" target="_blank">JSON</a>
+          <a class="btn ghost small" id="expHtml" target="_blank">HTML 报告</a>
+        </div>
+      </div>
+      <div class="filter-row" id="filterRow"></div>
+      <div class="software-block" id="softwareBlock"></div>
+      <div class="results" id="results"></div>
+    </div>
+  </section>
+
+  <section class="view hidden" id="view-history">
+    <div class="card">
+      <div class="card-head"><h2>历史任务</h2><button class="btn ghost small" id="refreshHistory">刷新</button></div>
+      <div id="historyList" class="history-list"></div>
+    </div>
+  </section>
+
+  <section class="view hidden" id="view-favorites">
+    <div class="card">
+      <div class="card-head"><h2>收藏的资料</h2></div>
+      <div id="favList" class="history-list"></div>
+    </div>
+  </section>
+
+  <section class="view hidden" id="view-settings">
+    <div class="card">
+      <div class="card-head"><h2>通知通道</h2></div>
+      <p class="muted">站内收件箱与浏览器弹窗默认开启，零配置。下面两项是可选的外发通道，填好后再勾选即可与站内同时送达。</p>
+      <div class="form-grid">
+        <label class="field"><span>启用通道（可多选）</span>
+          <select id="ntChannels" multiple size="4">
+            <option value="inbox" selected>站内收件箱（默认）</option>
+            <option value="webhook">Webhook（飞书 / 钉钉 / Slack）</option>
+            <option value="email">SMTP 邮件</option>
+          </select>
+        </label>
+        <label class="field"><span>Webhook 地址</span><input id="ntWebhook" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/xxx"></label>
+        <label class="field"><span>Webhook 自定义模板（可选）</span><input id="ntTemplate" placeholder='{"msg_type":"text","content":{"text":"{title}&#10;{body}"}}'></label>
+        <label class="field"><span>SMTP 主机</span><input id="ntSmtpHost" placeholder="smtp.example.com"></label>
+        <label class="field"><span>SMTP 端口</span><input id="ntSmtpPort" placeholder="465"></label>
+        <label class="field"><span>SMTP 账号</span><input id="ntSmtpUser"></label>
+        <label class="field"><span>SMTP 密码</span><input id="ntSmtpPass" type="password"></label>
+        <label class="field"><span>发件人</span><input id="ntSmtpFrom"></label>
+        <label class="field"><span>收件人</span><input id="ntSmtpTo"></label>
+      </div>
+      <div class="actions">
+        <button class="btn primary" id="saveNotify">保存通知设置</button>
+        <button class="btn ghost" id="testNotify">发送测试</button>
+        <span class="hint" id="notifyHint"></span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>云端模型（可选）</h2></div>
+      <p class="muted">默认使用本地离线识别（tesseract OCR + jieba）。填入 API Key 后，截图与线索会额外交给视觉大模型理解，关键词更准。</p>
+      <div class="form-grid">
+        <label class="field"><span>启用云端模型</span><input type="checkbox" id="llmEnabled"></label>
+        <label class="field"><span>Base URL</span><input id="llmBase" placeholder="https://api.minimaxi.com/v1"></label>
+        <label class="field"><span>API Key</span><input id="llmKey" type="password" placeholder="留空表示不修改"></label>
+        <label class="field"><span>对话模型</span><input id="llmChat" placeholder="MiniMax-M3.1"></label>
+        <label class="field"><span>视觉模型</span><input id="llmVision" placeholder="MiniMax-VL-01"></label>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>检索与识别</h2></div>
+      <div class="form-grid">
+        <label class="field"><span>OCR 语言</span><input id="ocrLang" placeholder="chi_sim+eng"></label>
+        <label class="field"><span>GitHub Token（可选，提升限额）</span><input id="ghToken" type="password" placeholder="ghp_xxx"></label>
+        <label class="field"><span>每渠道条数</span><input id="perSource" type="number" min="3" max="20"></label>
+        <label class="field"><span>总结果上限</span><input id="resultLimit" type="number" min="20" max="400"></label>
+        <label class="field"><span>关键词上限</span><input id="maxKw" type="number" min="4" max="30"></label>
+      </div>
+      <div class="actions"><button class="btn primary" id="saveSettings">保存设置</button><span class="hint" id="saveHint"></span></div>
+    </div>
+  </section>
+</main>
+
+<div class="drawer hidden" id="inboxDrawer">
+  <div class="drawer-box">
+    <div class="card-head"><h2>收件箱</h2><div style="display:flex;gap:8px">
+      <button class="btn ghost small" id="markAllRead">全部已读</button>
+      <button class="btn ghost small" id="closeDrawer">关闭</button>
+    </div></div>
+    <div id="inboxList" class="inbox-list"><div class="empty">暂无通知</div></div>
+  </div>
+</div>
+
+<div class="modal hidden" id="modal">
+  <div class="modal-box">
+    <div class="card-head"><h2 id="modalTitle">页面摘要</h2><button class="btn ghost small" id="modalClose">关闭</button></div>
+    <div id="modalBody"></div>
+  </div>
+</div>
+
+<div class="toast hidden" id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

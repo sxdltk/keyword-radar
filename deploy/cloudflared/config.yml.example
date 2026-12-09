@@ -1,0 +1,30 @@
+# Cloudflare Tunnel 配置文件示例（配置文件方式）
+# 安装到 /etc/cloudflared/config.yml，把 <TUNNEL_ID> 换成真实隧道 ID
+#
+# 凭据文件默认放在 /etc/cloudflared/<TUNNEL_ID>.json（权限 600）
+#   cloudflared tunnel login
+#   cloudflared tunnel create keyword-radar
+#   cloudflared tunnel route dns keyword-radar radar.example.com
+#   # 凭据一般在 ~/.cloudflared/<TUNNEL_ID>.json，复制过去并 chmod 600
+
+tunnel: <TUNNEL_ID>
+credentials-file: /etc/cloudflared/<TUNNEL_ID>.json
+
+ingress:
+  # 关键词雷达本体
+  - hostname: radar.example.com
+    service: http://127.0.0.1:8848
+    originRequest:
+      httpHostHeader: radar.example.com
+      connectTimeout: 30s
+      noTLSVerify: true
+
+  # 其它服务按需再加一条，例如：
+  # - hostname: other.example.com
+  #   service: http://127.0.0.1:9000
+
+  # 兜底：未匹配的域名一律拒绝
+  - service: http_status:404
+
+# 可选：把日志写到文件而不是 journal
+# no-autoupdate: true

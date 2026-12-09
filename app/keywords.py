@@ -1,0 +1,461 @@
+"""Text -> keyword extraction (jieba TF-IDF + POS + english tokens + phrase + weight tuning)."""
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+
+def _ensure_jieba():
+    """jieba 词典约占 150MB 内存，按需加载：只有文本里真的出现中文时才载入。
+
+    返回 (jieba, jieba.analyse) 或 False（不可用）。
+    """
+    global _JIEBA
+    if _JIEBA is None:
+        from app.config import LITE
+
+        if LITE:
+            _JIEBA = False
+            return _JIEBA
+        try:
+            import jieba  # type: ignore
+            import jieba.analyse  # type: ignore
+
+            _JIEBA = (jieba, jieba.analyse)
+        except Exception:  # pragma: no cover
+            _JIEBA = False
+    return _JIEBA
+
+
+_JIEBA = None
+
+STOP_ZH = set(
+    "的 了 和 是 就 都 而 及 与 着 或 一个 没有 我们 你们 他们 这个 那个 什么 怎么 如何 为什么 可以 这样 因为 所以 但是 如果 需要 使用 进行 通过 已经 还有 一些 可能 应该 一直 就是 不是 我 你 他 她 它 们 个 种 些 上 下 中 内 外 时 后 前 里 边 对 把 被 让 从 到 给 很 最 更 太 又 再 才 只 还 也 等 呢 吗 吧 啊 呀 有 在 会 来 去 说 做 想 看 新 老 大家 现在 目前 这里 那里 时候 方式 问题 情况 内容 关于 以及 并且 或者 比如 例如 然后 最后 由于 因此 一直 更多 最好 不能 一定 自己 别人 它们 之间 以上 以下 其中 一种 出来 起来 下去 过来 的话 而已 看看 帮忙 请问 谢谢 导致 使得 具有 提供 支持 包括 相关 成为 进行 通过 使用 已经 还是 一部分 同时 另外 此外 因此 然而 我要 我们 咱们 想要 希望 麻烦 能不能 是不是 怎么办 如何解决 咋办".split()
+)
+
+STOP_EN = set(
+    "the a an and or of to in for on with is are was were be been being this that these those it its as at by from not no but if then than so such can could would should will shall may might must have has had do does did how what why when where which who whom i you he she they we me my your his her our their us them use used using get got make made new all any some other more most very much many few own same too only also just like back even still way thing things".split()
+)
+
+# 泛用词：出现再多也不该成为检索关键词，只给很低的权重
+GENERIC_EN = set(
+    "api app apps var www com org net io web site page info null none true false nan def class return print import self str int bool dict list obj object config configuration environment env local global default example demo hello world foo bar baz ok yes data value values type types name names user users file files main index number string second seconds minute minutes hour hours day days line lines call calls last next code codes recent module modules server servers container containers service services exit exits root home ok error errors "
+    "request response client address port host header body payload status message result example sample setting option system device state table column row field item key debug trace warning fatal panic cause reason detail context major minor patch release project package library function method variable parameter argument command script program instance operation process task job queue memory cpu disk network internet website link image photo folder directory path text size time date today now done success successful first prev right wrong each every both allow need must should would could will shall may might have has had does doing being been comes make take give see look want like well yet already always often sometimes usually really quite very more most less least enough another others "
+    "response responses request requests client clients header headers payload payload".split()
+)
+
+TECH_HINTS = {
+    "docker", "kubernetes", "k8s", "nginx", "redis", "mysql", "postgres", "postgresql", "mongodb", "elasticsearch",
+    "opensearch", "kafka", "rabbitmq", "flink", "spark", "hadoop", "hdfs", "pytorch", "tensorflow", "keras",
+    "paddlepaddle", "numpy", "pandas", "scikit-learn", "sklearn", "transformers", "huggingface", "fastapi", "flask",
+    "django", "springboot", "spring", "springcloud", "vue", "react", "angular", "svelte", "next.js", "nuxt", "webpack",
+    "vite", "tailwind", "node.js", "nodejs", "deno", "bun", "typescript", "javascript", "python", "golang", "rust",
+    "java", "kotlin", "swift", "ruby", "php", "laravel", "rails", "celery", "openai", "anthropic", "minimax", "llm",
+    "rag", "langchain", "llamaindex", "agent", "cuda", "nvidia", "jax", "vscode", "idea", "jenkins", "gitlab",
+    "github", "gitee", "apache", "supabase", "firebase", "vercel", "netlify", "aws", "azure", "gcp", "alicloud",
+    "qt", "electron", "flutter", "unity", "unreal", "ffmpeg", "sqlite", "psycopg2", "sqlalchemy", "pydantic",
+    "gateway", "upstream", "proxy", "ingress", "cluster", "namespace", "middleware", "endpoint", "webhook",
+    "kubectl", "helm", "compose", "pipeline", "workflow", "registry", "artifact", "certificate", "ssl", "tls",
+    "gunicorn", "uvicorn", "celery", "httpx", "aiohttp", "websockets", "grpc", "protobuf", "graphql", "oauth",
+    "jwt", "elasticsearch", "nginx", "tomcat", "systemd", "dockerfile", "pytest", "vitest", "playwright",
+    "alembic", "gunicorn", "uvicorn", "memcached", "grafana", "prometheus", "nacos", "apollo", "seata", "dubbo",
+    "shiro", "gradle", "maven", "npm", "pnpm", "yarn", "webpack5", "esbuild", "rollup", "vitepress", "docusaurus",
+    "argparse", "requests", "httpx", "axios", "jquery", "element", "antd", "ant-design", "arco", "naive-ui",
+    "tesseract", "paddleocr", "opencv", "numpy2", "cuda12", "cuda11", "pytorch2", "ros", "arduino", "esp32",
+    "arduino-ide", "postgresql15", "mysql8", "redis7", "nginx1", "kafka3",
+}
+
+# 只在单词层面降权（出现在短语里时保留，例如 "Connection refused"）
+WEAK_EN = set("connection connected connect name page content part number level line item bad good new old first last".split())
+
+# OCR 噪声：末尾孤立大写字母，例如 rootG / prodG
+OCR_NOISE_RE = re.compile(r"^[a-z]{3,}[A-Z]$")
+CODE_FILE_RE = re.compile(r"\.(py|js|ts|tsx|jsx|go|java|rb|php|cs|rs|yml|yaml|json|sh|conf|log|txt)$", re.I)
+
+INTENT_PATTERNS = [
+    ("deployment", r"部署|deploy|deployment|上线|集群|k8s|kubernetes|helm|docker|compose|安装|install|搭建|构建|build"),
+    ("source", r"源码|源代码|source ?code|repo|repository|代码实现|实现原理|原理"),
+    ("tutorial", r"教程|入门|上手|教学|guide|tutorial|handbook|学习|crash course"),
+    ("troubleshoot", r"报错|错误|异常|error|exception|traceback|failed|failure|bug|崩溃|crash|排查|debug|fix|修复|解决"),
+    ("download", r"下载|download|获取|安装包|installer|release|免费"),
+    ("comparison", r"对比|比较|选型|vs|versus|区别|哪个好|alternatives|替代"),
+    ("api", r"api|接口|sdk|集成|integration|调用"),
+    ("job", r"岗位|职位|任职|招聘|投递简历|简历投递|岗位职能|岗位职责|薪资待遇|福利待遇|求职"),
+]
+
+VERSION_RE = re.compile(r"^\d+(\.\d+){0,3}$")
+EN_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9+#._-]{1,31}")
+ERRCODE_RE = re.compile(r"^(?:[A-Z]{2,}[-_]?\d{2,}[A-Z0-9]*|E\d{3,}|\d{4,})$")
+ZH_RANGE = ("\u4e00", "\u9fff")
+SPLIT_RE = re.compile(r"[\n\r.;:,!?()\[\]{}|/\\]+")
+
+
+def normalize(text: str) -> str:
+    if not text:
+        return ""
+    t = text.replace("\u3000", " ").replace("\xa0", " ")
+    out = []
+    for ch in t:
+        code = ord(ch)
+        if code in (0xFF01, 0xFF0C, 0xFF1A, 0xFF1B, 0xFF1F):
+            out.append(chr(code - 0xFEE0))
+        elif code == 0xFF08:
+            out.append("(")
+        elif code == 0xFF09:
+            out.append(")")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def detect_intents(text: str) -> list:
+    t = (text or "").lower()
+    hits = []
+    for name, pat in INTENT_PATTERNS:
+        if re.search(pat, t, flags=re.I):
+            hits.append(name)
+    return hits
+
+
+def _en_tokens(text: str) -> list:
+    toks = []
+    for m in EN_TOKEN_RE.finditer(text):
+        tok = m.group(0).strip("._-")
+        if len(tok) < 2:
+            continue
+        low = tok.lower()
+        if low in STOP_EN or low.isdigit():
+            continue
+        toks.append(tok)
+    return toks
+
+
+def _is_techy(token: str) -> bool:
+    low = token.lower()
+    if low in TECH_HINTS:
+        return True
+    if any(ch.isupper() for ch in token[1:]):
+        return True
+    if "." in token and not token.endswith("."):
+        return True
+    return False
+
+
+COMMON_ZH = set(
+    "部署 配置 教程 镜像 源码 代码 连接池 容器 集群 报错 异常 排查 优化 性能 数据库 服务器 网络 权限 "
+    "证书 日志 监控 告警 网关 代理 缓存 队列 消息 任务 定时 脚本 依赖 版本 升级 回滚 灰度 发布 测试 "
+    "单元 接口 请求 响应 参数 变量 内存 磁盘 带宽 负载均衡 反向代理 容器化 编排 拉取 推送 私有库 启动 "
+    "停止 重启 安装 卸载 更新 修复 解决方案 环境变量 访问控制 身份认证 资源占用 安全漏洞 依赖冲突 版本冲突 "
+    "内存泄漏 进程 线程 协程 异步 同步 缓存穿透 消息丢失 死锁 阻塞 超时 重试 熔断 限流 降级 灰度发布 "
+    "健康检查 端口 防火墙 内网 外网 域名 证书链 密钥 账号 密码 令牌 白名单 审计 链路追踪 分布式 微服务 "
+    "单体 架构 方案 最佳实践 踩坑 经验 总结 源码管理 仓库 分支 提交 合并 冲突 规范 检查 校验 格式化 "
+    "存储 空间 共享 文件夹 容量 群晖 硬盘 阵列 备份 快照 同步 克隆 面板 控制台 状态 正常 已用 "
+    "开放 平台 文档 计划 策略 调度 索引 主从 复制 分片 高可用 单机 集群化 故障 恢复 迁移 扩容"
+    .split()
+)
+
+# 首尾虚词：兜底分词时裁掉，避免"在上部署""的接口"这类碎片
+EDGE_CHARS = set("在上了和与或的了吧呢啊呀把被从到对给用以并且但因所以很最更太再又只就都这那其之而且如果虽然然后"
+                 "个们地得着过来去让使等一二三四五六七八九十")
+
+
+def _trim_gram(gram: str) -> str:
+    """去掉首尾虚词，避免"在上部署""的接口"这类碎片。"""
+    start, end = 0, len(gram)
+    while start < end and gram[start] in EDGE_CHARS:
+        start += 1
+    while end > start and gram[end - 1] in EDGE_CHARS:
+        end -= 1
+    return gram[start:end]
+
+
+def _fallback_cn_ngrams(text: str, topn: int = 30) -> list:
+    """没有 jieba 时的兜底分词。
+
+    顺序：内置常用词 > 出现两次以上的片段 > 单次出现的片段（优先 2 字，最长的反而是碎片）。
+    这样"存储空间"会被拆成"存储""空间"而不是"存储空"，跨截图匹配也更稳。
+    """
+    zh = "".join(ch for ch in text if ZH_RANGE[0] <= ch <= ZH_RANGE[1])
+    if not zh:
+        return []
+    scored = []
+    for word in COMMON_ZH:
+        if word in zh:
+            scored.append((word, 10000 + len(word)))
+    cnt: Counter = Counter()
+    for n in (4, 3, 2):
+        for i in range(len(zh) - n + 1):
+            gram = _trim_gram(zh[i : i + n])
+            if len(gram) < 2 or any(c in STOP_ZH for c in gram):
+                continue
+            cnt[gram] += 1
+    for gram, c in cnt.items():
+        if c >= 2:
+            scored.append((gram, 5000 + c * len(gram)))
+        else:
+            # 只出现一次的片段：2 字最像词，越长越可能是碎片
+            scored.append((gram, {2: 2.0, 3: 1.6, 4: 1.3}.get(len(gram), 1.0)))
+    scored.sort(key=lambda x: (-x[1], -len(x[0])))
+    used = [False] * len(zh)
+    out = []
+    for gram, sc in scored:
+        pos = zh.find(gram)
+        while pos >= 0:
+            if not any(used[pos : pos + len(gram)]):
+                for i in range(pos, pos + len(gram)):
+                    used[i] = True
+                out.append((gram, sc))
+                break
+            pos = zh.find(gram, pos + 1)
+        if len(out) >= topn:
+            break
+    return out[:topn]
+
+
+def _position_weight(text: str, term: str) -> float:
+    if not term:
+        return 1.0
+    idx = text.find(term)
+    if idx < 0:
+        low = term.lower()
+        idx = text.lower().find(low)
+    if idx < 0:
+        return 0.0
+    rel = idx / max(1, len(text))
+    return 1.4 - 0.5 * rel
+
+
+def classify_keyword(term: str, context: str = "") -> str:
+    low = term.lower()
+    if ERRCODE_RE.match(term):
+        return "error_code"
+    if re.match(r"^[a-z_]+ --?[a-z]", term) or term.startswith("$") or term.startswith("#"):
+        return "command"
+    if VERSION_RE.match(term):
+        return "version"
+    if any(k in low for k in ("error", "exception", "timeout", "refused", "failed", "cannot", "undefined", "unhealthy")):
+        return "error_code"
+    if low in TECH_HINTS or (term[:1].isupper() and any(c.isupper() for c in term[1:])) or "." in term:
+        return "tech"
+    if ZH_RANGE[0] <= term[:1] <= ZH_RANGE[1]:
+        return "concept"
+    return "term"
+
+
+def extract_keywords(text: str, topn: int = 16) -> list:
+    text = normalize(text or "")
+    if not text.strip():
+        return []
+    scores: dict = {}
+    display: dict = {}
+
+    tokens = _en_tokens(text)
+    freq = Counter(t.lower() for t in tokens)
+    if freq:
+        top = max(freq.values())
+        for tok in tokens:
+            low = tok.lower()
+            display.setdefault(low, tok)
+        for tok, c in freq.items():
+            base = 2.2 * (c / top)
+            if tok in GENERIC_EN:
+                base *= 0.28
+            elif tok in WEAK_EN:
+                base *= 0.45
+            elif tok in TECH_HINTS:
+                base *= 1.55
+            elif _is_techy(display.get(tok, tok)):
+                base *= 1.3
+            scores[display.get(tok, tok)] = scores.get(display.get(tok, tok), 0.0) + base
+
+    # 英文短语（docker compose / bad gateway / connection refused）
+    for segment in SPLIT_RE.split(text):
+        toks = re.findall(r"[A-Za-z][A-Za-z0-9+#._-]{1,31}", segment)
+        for n in (2, 3):
+            for i in range(len(toks) - n + 1):
+                span = toks[i : i + n]
+                lows = [t.lower() for t in span]
+                if any(l in GENERIC_EN or l in STOP_EN for l in lows):
+                    continue
+                if len(set(lows)) != len(lows):
+                    continue
+                if n == 3 and not any(_is_techy(t) for t in span):
+                    # 三词短语只在包含技术名词时保留，避免 "Gateway upstream prematurely" 这类碎片
+                    continue
+                phrase = " ".join(span)
+                scores[phrase] = scores.get(phrase, 0.0) + 1.45
+
+    has_zh = any(ZH_RANGE[0] <= ch <= ZH_RANGE[1] for ch in text)
+    jieba_pair = _ensure_jieba() if has_zh else False
+    if jieba_pair:
+        jieba, jieba_analyse = jieba_pair
+        try:
+            for word, weight in jieba_analyse.extract_tags(text, topK=80, withWeight=True):
+                if not word or not word.strip():
+                    continue
+                w = float(weight)
+                if w <= 0.5:
+                    continue
+                if word.isascii():
+                    # 纯英文词交给英文通道，jieba 只给很小权重，避免 api 之类通用词霸榜
+                    scores[word] = scores.get(word, 0.0) + 0.35 * min(w, 3.0)
+                else:
+                    scores[word] = scores.get(word, 0.0) + 3.0 * min(w, 8.0)
+        except Exception:
+            pass
+        try:
+            import jieba.posseg as pseg
+
+            for pair in pseg.cut(text):  # noqa: F821
+                word, flag = pair.word, pair.flag
+                if len(word) < 2 or word.lower() in STOP_EN or word in STOP_ZH:
+                    continue
+                if word.isascii():
+                    continue
+                if flag in ("n", "nz", "vn", "j", "l", "s", "ns", "nt"):
+                    scores[word] = scores.get(word, 0.0) + 1.2
+        except Exception:
+            pass
+    else:
+        # 兜底分词（轻量模式）：原始权重跨度很大（内置常用词 10000+，n-gram 1~n），
+        # 直接用会让"部署/教程"这类泛用中文词压过 Docker / FastAPI 等技术实体，
+        # 这里压到与英文通道可比的量级，让中英混排文本的技术词也能排上来。
+        for gram, sc in _fallback_cn_ngrams(text):
+            if sc >= 10000:
+                base = 2.6 + 0.10 * len(gram)
+            else:
+                base = 0.9 * math.log1p(sc)
+            scores[gram] = scores.get(gram, 0.0) + base
+
+    for m in re.finditer(r"[\u201c\u2018\"']([^\u201d\u2019\"']{2,30})[\u201d\u2019\"']", text):
+        phrase = m.group(1).strip()
+        low = phrase.lower()
+        if len(phrase) >= 3 and low not in STOP_EN and low not in GENERIC_EN:
+            scores[phrase] = scores.get(phrase, 0.0) + 2.6
+
+    for m in re.finditer(r"(?:^|\n)\s*[$#>]\s*([\w./-]{2,40})", text):
+        scores[m.group(1)] = scores.get(m.group(1), 0.0) + 2.0
+
+    for term in list(scores.keys()):
+        scores[term] *= 0.75 + 0.45 * _position_weight(text, term)
+
+    cleaned = []
+    seen_lower = {}
+    for term, sc in scores.items():
+        t = term.strip()
+        if not t or len(t) < 2:
+            continue
+        if t.lower() in STOP_EN or t in STOP_ZH or t.isdigit():
+            continue
+        if re.search(r"\d{4,}", t):
+            # 连续 4 位以上数字基本是 OCR 噪声
+            continue
+        if OCR_NOISE_RE.match(t):
+            continue
+        low = t.lower()
+        if low in seen_lower:
+            continue
+        if ZH_RANGE[0] <= t[:1] <= ZH_RANGE[1] and len(t) > 2:
+            # 分词碎片检测："找排查方" / "启动报" 这类切碎的候选直接丢弃
+            jieba_pair = _ensure_jieba()
+            if jieba_pair:
+                try:
+                    pieces = [p for p in jieba_pair[0].lcut(t) if p.strip()]
+                    if pieces and len(pieces[-1]) == 1:
+                        continue
+                except Exception:
+                    pass
+        seen_lower[low] = t
+        if t.startswith("/") or chr(92) in t:
+            # 文件路径权重压低，但仍保留（有时它就是关键线索）
+            sc *= 0.3
+        elif CODE_FILE_RE.search(t):
+            sc *= 0.4
+        cleaned.append((t, sc))
+
+    cleaned.sort(key=lambda x: (-x[1], -len(x[0])))
+    kept = []
+    phrase_count = 0
+    for term, sc in cleaned:
+        if any(term != other and term.lower() in other.lower() for other, _ in kept):
+            continue
+        if " " in term:
+            phrase_count += 1
+            if phrase_count > 4:
+                # 短语最多保留 4 条，避免 "Gateway upstream" 这类碎片占位
+                continue
+        kept.append((term, sc))
+        if len(kept) >= topn * 2:
+            break
+
+    kept = kept[:topn]
+    if not kept:
+        return []
+
+    # 短语已经包含的单词，若分数更低则去掉（例如 "Bad Gateway" 出现时不再单独给 "Bad"）
+    pruned = []
+    for term, sc in kept:
+        redundant = False
+        for other, osc in kept:
+            if other != term and len(other) > len(term) and term.lower() in other.lower() and osc >= sc:
+                redundant = True
+                break
+        if not redundant:
+            pruned.append((term, sc))
+    kept = pruned or kept
+    top = kept[0][1] or 1.0
+    top = kept[0][1] or 1.0
+    out = []
+    for term, sc in kept:
+        out.append(
+            {
+                "word": term,
+                "score": round(sc / top, 4),
+                "weight": round(sc, 4),
+                "type": classify_keyword(term),
+                "count": freq.get(term.lower(), 0),
+            }
+        )
+    return out
+
+
+QUERY_MODIFIERS = {
+    "deployment": ["部署 教程", "install deploy guide"],
+    "source": ["源码 github", "source code implementation"],
+    "tutorial": ["教程 入门", "tutorial getting started"],
+    "troubleshoot": ["报错 解决", "error how to fix"],
+    "download": ["下载 安装包", "download release"],
+    "comparison": ["对比 选型", "alternatives vs"],
+    "api": ["api 文档 示例", "api documentation example"],
+    "job": ["教程", "入门"],
+}
+DEFAULT_MODIFIERS = ["教程 入门", "github 源码"]
+
+
+def suggest_queries(keywords: list, intents: list, extra: list = None) -> list:
+    mods = []
+    for it in intents or []:
+        mods.extend(QUERY_MODIFIERS.get(it, []))
+    if not mods:
+        mods = DEFAULT_MODIFIERS
+    mods = mods[:2]
+    words = []
+    for k in keywords or []:
+        words.append(k["word"] if isinstance(k, dict) else str(k))
+    out = []
+    for w in words[:6]:
+        out.append(w)
+        for m in mods:
+            head = m.split()[0].lower() if m else ""
+            if head and head == w.lower():
+                continue
+            out.append(w + " " + m)
+    for e in extra or []:
+        out.append(e)
+    seen, uniq = set(), []
+    for q in out:
+        q = (q or "").strip()
+        if q and q.lower() not in seen:
+            seen.add(q.lower())
+            uniq.append(q)
+    return uniq[:40]

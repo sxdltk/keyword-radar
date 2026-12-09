@@ -1,0 +1,30 @@
+# 运行数据与上传的截图：绝不入库
+data/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+# 虚拟环境
+.venv/
+.venv-lite/
+venv/
+# 缓存
+__pycache__/
+*.pyc
+.pytest_cache/
+# 运行日志与本机配置
+*.log
+.kr-env
+.env
+.env.*
+# 凭据
+*.pem
+*_rsa
+id_rsa*
+id_ed25519*
+*.pub
+# 本机私有部署凭据（端口令牌等）
+DEPLOY.local.md
+# 截图与产物
+docs/
+tests/.ui-batch-data/
+tests/fixtures/batch/

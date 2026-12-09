@@ -1,0 +1,4 @@
+# 轻量模式依赖：不含 jieba(约 42MB 磁盘 / 150MB 内存) 与 Pillow(15MB)
+# 适用于资源紧张的机器：文字与链接线索完全可用，截图 OCR 需另装
+requests>=2.28
+beautifulsoup4>=4.12
