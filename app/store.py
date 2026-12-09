@@ -343,6 +343,33 @@ def update_event(eid: str, **kw: Any) -> None:
         c.commit()
 
 
+def _sync_related_titles(rows: list) -> None:
+    """把"相关主题"里的标题换成对方的最新标题。
+
+    related 里存的是建立引用那一刻的标题快照，对方改名后就会显示旧名字。
+    这里按 id 现场取一次标题，改名后前端立刻跟着变。
+    """
+    ids = set()
+    for ev in rows:
+        for item in ev.get("related") or []:
+            if isinstance(item, dict) and item.get("id"):
+                ids.add(item["id"])
+    ids -= {ev.get("id") for ev in rows if ev.get("id")}
+    if not ids:
+        return
+    titles = {}
+    with _lock:
+        c = conn()
+        for rid in ids:
+            r = c.execute("SELECT title FROM events WHERE id=?", (rid,)).fetchone()
+            if r:
+                titles[rid] = r["title"]
+    for ev in rows:
+        for item in ev.get("related") or []:
+            if isinstance(item, dict) and item.get("id") in titles:
+                item["title"] = titles[item["id"]]
+
+
 def get_event(eid: str) -> dict | None:
     with _lock:
         row = conn().execute("SELECT * FROM events WHERE id=?", (eid,)).fetchone()
@@ -355,6 +382,7 @@ def get_event(eid: str) -> dict | None:
         except Exception:
             pass
     d["status_label"] = EVENT_STATUS_LABELS.get(d.get("status"), d.get("status"))
+    _sync_related_titles([d])
     return d
 
 
@@ -386,6 +414,7 @@ def list_events(status: str = "", limit: int = 100) -> list:
         d["status_label"] = EVENT_STATUS_LABELS.get(d.get("status"), d.get("status"))
         d["hit_count"] = d.get("hit_count") or 0
         out.append(d)
+    _sync_related_titles(out)
     return out
 
 
