@@ -12,6 +12,21 @@ set -u
 REPO="${1:-sxdltk/keyword-radar}"
 NEW="main"
 OLD="master"
+FROM_DB=0
+DO_CLEAR=0
+if [ "${1:-}" = "--from-db" ]; then
+  FROM_DB=1
+  REPO="${2:-sxdltk/keyword-radar}"
+  shift 2 || true
+elif [ "${1:-}" = "--from-db-clear" ]; then
+  FROM_DB=1
+  DO_CLEAR=1
+  REPO="${2:-sxdltk/keyword-radar}"
+  shift 2 || true
+fi
+HERE="$(cd "$(dirname "$0")" && pwd)"
+DATA="${KR_DATA_DIR:-$(dirname "$HERE")/data}"
+DB="$DATA/keyword_radar.sqlite3"
 
 pick_token() {
   if [ -n "${GH_TOKEN:-}" ]; then printf '%s' "$GH_TOKEN"; return; fi
@@ -20,6 +35,10 @@ pick_token() {
 }
 
 T="$(pick_token)"
+if [ -z "$T" ] && [ "$FROM_DB" = "1" ]; then
+  T="$(python3 "$HERE/github-token-from-db.py" "$DB" 2>/dev/null || true)"
+  [ -n "$T" ] && echo "[branch] 已从平台设置里读到 GitHub Token"
+fi
 if [ -z "$T" ]; then
   echo "[branch] 没有可用凭据，两条路选一条："
   echo "  A) 不用给任何令牌：在 GitHub 页面 Settings -> Branches -> Rename branch，把 $OLD 改名为 $NEW"
@@ -40,3 +59,7 @@ echo "[branch] DELETE branches/$OLD -> $code"
 
 echo "[branch] 当前默认分支："
 curl -s "https://api.github.com/repos/$REPO" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('default_branch'))"
+
+if [ "$DO_CLEAR" = "1" ]; then
+  python3 "$HERE/github-token-clear.py" "$DB"
+fi
