@@ -5,6 +5,8 @@ import math
 import re
 from collections import Counter
 
+from app import content as content_mod
+
 def _ensure_jieba():
     """jieba 词典约占 150MB 内存，按需加载：只有文本里真的出现中文时才载入。
 
@@ -77,10 +79,12 @@ INTENT_PATTERNS = [
     ("source", r"源码|源代码|source ?code|repo|repository|代码实现|实现原理|原理"),
     ("tutorial", r"教程|入门|上手|教学|guide|tutorial|handbook|学习|crash course"),
     ("troubleshoot", r"报错|错误|异常|error|exception|traceback|failed|failure|bug|崩溃|crash|排查|debug|fix|修复|解决"),
-    ("download", r"下载|download|获取|安装包|installer|release|免费"),
+    ("download", r"下载|download|获取|安装包|installer|release"),
     ("comparison", r"对比|比较|选型|vs|versus|区别|哪个好|alternatives|替代"),
     ("api", r"api|接口|sdk|集成|integration|调用"),
     ("job", r"岗位|职位|任职|招聘|投递简历|简历投递|岗位职能|岗位职责|薪资待遇|福利待遇|求职"),
+    ("media", r"电影|剧集|电视剧|综艺|动漫|纪录片|解说|影视|在线观看|免费观看|全集|完整版|蓝光"),
+    ("resource", r"下载资源|网盘资源|磁力链接|磁力搜索|magnet:|ed2k|种子下载|资源片源|片源"),
 ]
 
 VERSION_RE = re.compile(r"^\d+(\.\d+){0,3}$")
@@ -494,6 +498,12 @@ def extract_keywords(text: str, topn: int = 16, noisy: bool = False) -> list:
             continue
         if OCR_NOISE_RE.match(t):
             continue
+        if t in content_mod.UI_NOISE_ZH:
+            # App 界面词（热点/直播/商城/全屏…）：出现再多也不是内容
+            continue
+        if noisy and content_mod.contains_ui_noise(t):
+            # OCR 把界面词切碎了："全屏观""款免费""人观点" 这类碎片
+            continue
         if noisy and is_latin_noise(t):
             continue
         low = t.lower()
@@ -572,6 +582,8 @@ QUERY_MODIFIERS = {
     "comparison": ["对比 选型", "alternatives vs"],
     "api": ["api 文档 示例", "api documentation example"],
     "job": ["教程", "入门"],
+    "media": ["在线观看 完整版", "下载 资源"],
+    "resource": ["下载 资源", "在线观看"],
 }
 DEFAULT_MODIFIERS = ["教程 入门", "github 源码"]
 

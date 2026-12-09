@@ -32,12 +32,13 @@ function toast(msg, ms) {
 
 const TYPE_LABEL = {
   deployment: "部署", tutorial: "教程", source_code: "源码", software: "软件下载",
-  package: "软件包", model: "模型/数据集", video: "视频教程", discussion: "问答讨论",
-  docs: "文档", web: "网页", other: "其他"
+  package: "软件包", model: "模型/数据集", video: "视频", discussion: "问答讨论",
+  resource: "影视资源", docs: "文档", web: "网页", other: "其他"
 };
 const BADGE = {
   deployment: "deploy", tutorial: "tut", source_code: "code", package: "pkg",
-  model: "model", video: "video", discussion: "disc", software: "pkg", docs: "tut", web: ""
+  model: "model", video: "video", discussion: "disc", software: "pkg",
+  resource: "res", docs: "tut", web: ""
 };
 
 
@@ -374,6 +375,7 @@ function renderKwBlock(ev, kws) {
   if (!EV.kwEdit) {
     return '<div class="chips" style="margin-bottom:12px">' + (ev.keywords || []).map((k) =>
       '<span class="chip">' + esc(k.word || k) + '<span class="w">' + Math.round((k.score || 0) * 100) + "</span></span>").join("") +
+      '<button class="btn ghost small" data-kw-reid="1">重新识别</button>' +
       '<button class="btn ghost small" data-kw-edit="1">编辑关键词</button></div>';
   }
   const draft = EV.kwDraft && EV.kwDraft.length ? EV.kwDraft : words;
@@ -885,6 +887,17 @@ function renderEventDetail(ev) {
     openLightbox(el.dataset.zoom, el.dataset.zoomTitle || "");
   }));
   /* 关键词编辑 */
+  const kwReidBtn = box.querySelector("[data-kw-reid]");
+  if (kwReidBtn) kwReidBtn.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/events/" + EV.current.id + "/reidentify", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+      });
+      toast("已按主要内容重新识别");
+      await loadEvents();
+      await selectEvent(res.id || EV.current.id);
+    } catch (err) { toast("重新识别失败：" + err.message); }
+  });
   const kwEditBtn = box.querySelector("[data-kw-edit]");
   if (kwEditBtn) kwEditBtn.addEventListener("click", () => {
     EV.kwDraft = (EV.current.keywords || []).map((k) => (k.word || k));
@@ -995,6 +1008,19 @@ function renderEventDetail(ev) {
 }
 
 $("#refreshEvents").addEventListener("click", () => loadEvents());
+
+/* 批量重新调查：改了识别规则 / 关键词之后，把待处理的事件按当前关键词重跑一遍 */
+$("#rerunAllEvents").addEventListener("click", async () => {
+  if (!confirm("把待处理的事件按当前关键词重新调查一遍？\n会重新检索，并把新查到的链接推送到通知通道。")) return;
+  try {
+    const res = await api("/api/events/rerun-all", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ only_pending: true }),
+    });
+    toast("已启动 " + (res.count || 0) + " 个事件的重新调查");
+    setTimeout(() => loadEvents(), 1200);
+  } catch (err) { toast("操作失败：" + err.message); }
+});
 
 /* ===================== 搜集台 ===================== */
 $$(".sw[data-mode]").forEach((btn) => {

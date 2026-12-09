@@ -16,6 +16,7 @@ from app.providers.forums import (  # noqa: F401
     ZndsProvider,
 )
 from app.providers.github import GithubProvider  # noqa: F401
+from app.providers.media import CnWebProvider, MediaProvider  # noqa: F401
 from app.providers.packages import (  # noqa: F401
     DockerHubProvider,
     HuggingFaceProvider,
@@ -40,6 +41,8 @@ ALL_PROVIDERS = [
     ChinadslProvider(),
     ZndsProvider(),
     BingProvider(),
+    MediaProvider(),
+    CnWebProvider(),
 ]
 
 PROVIDERS = {p.id: p for p in ALL_PROVIDERS}

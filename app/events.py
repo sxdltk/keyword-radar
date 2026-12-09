@@ -9,6 +9,7 @@ import uuid
 
 from app import cluster as cluster_mod
 from app import collect as collect_mod
+from app import content as content_mod
 from app import job as job_mod
 from app import keywords as kw_mod
 from app import llm as llm_mod
@@ -76,7 +77,7 @@ STATUS_AWAITING = "awaiting_action"
 STATUS_RESOLVED = "resolved"
 STATUS_DISMISSED = "dismissed"
 
-TYPE_ORDER = ("deployment", "tutorial", "source_code", "software", "package", "model", "video", "discussion", "docs", "web")
+TYPE_ORDER = ("resource", "deployment", "tutorial", "source_code", "software", "package", "model", "video", "discussion", "docs", "web")
 
 # 岗位 JD 线索只查「学习资料」类渠道，不查包仓库——查包对求职毫无意义
 JOB_SOURCES = ("bilibili", "juejin", "csdn", "bing", "stackoverflow", "hackernews")
@@ -89,6 +90,28 @@ def auto_title(keywords: list, clue: str) -> str:
         return " / ".join(words)
     head = " ".join((clue or "").split())[:40]
     return head or "未命名线索"
+
+
+def _extract_content(text: str, clue_type: str, limit: int) -> tuple:
+    """抓"主要内容"并选关键词。
+
+    截图里有 @账号 / 《片名》 这类可靠主体时，只要主要内容（用户要的是"图片讲什么"，
+    不是"画面上所有字"）；识别不出可靠主体时才退回常规关键词，别把事件做成空壳。
+    """
+    content = content_mod.detect_content(text)
+    subjects = content_mod.subject_keywords(content.get("subjects") or [], limit=5)
+    strong = content_mod.strong_subjects(content.get("subjects") or [])
+    flat = kw_mod.extract_keywords(text, topn=limit, noisy=(clue_type == "image"))
+    if clue_type == "image" and len(strong) >= 2:
+        return content, subjects[:limit]
+    seen = {k["word"].lower() for k in subjects}
+    merged = list(subjects)
+    for k in flat:
+        if k["word"].lower() in seen:
+            continue
+        seen.add(k["word"].lower())
+        merged.append(k)
+    return content, merged[:limit]
 
 
 def _extract(clue_type: str, clue: str, image_bytes: bytes = None) -> dict:
@@ -120,9 +143,12 @@ def _extract(clue_type: str, clue: str, image_bytes: bytes = None) -> dict:
     else:
         text = clue or ""
         ocr_text = ""
-    # 图片线索来自 OCR，会带 "Sul"/"NE" 这类拉丁碎片，按噪声模式过滤
-    keywords = kw_mod.extract_keywords(text, topn=limit, noisy=(clue_type == "image"))
+    # 先抓"主要内容"：截图里真正有信息量的只有 @账号 / 《片名》 / 集数标题 / 合集，
+    # 界面词（热点 直播 商城 全屏）一律不算内容。
+    content, keywords = _extract_content(text, clue_type, limit)
     intents = kw_mod.detect_intents(text)
+    if content.get("intent"):
+        intents = list(dict.fromkeys(list(intents) + [content["intent"]]))
     if job_mod.detect(text):
         # 这是一份招聘 JD，不是找软件：换一条调查管线
         intents = list(dict.fromkeys(list(intents) + ["job"]))
@@ -141,7 +167,13 @@ def _extract(clue_type: str, clue: str, image_bytes: bytes = None) -> dict:
             intents = list(dict.fromkeys(intents + list(cloud.get("intents") or [])))
         except Exception:
             pass
-    return {"keywords": keywords, "intents": intents, "ocr_text": ocr_text, "image_path": image_path}
+    return {
+        "keywords": keywords,
+        "intents": intents,
+        "ocr_text": ocr_text,
+        "image_path": image_path,
+        "title_hint": content.get("title") or "",
+    }
 
 
 def create_from_clue(
@@ -160,7 +192,7 @@ def create_from_clue(
     extracted = _extract(clue_type, clue, image_bytes)
     if not extracted["keywords"]:
         raise ValueError("没能从线索里提取到关键词，请补充描述或换一张更清晰的截图")
-    final_title = (title or "").strip() or auto_title(extracted["keywords"], clue)
+    final_title = (title or "").strip() or extracted.get("title_hint") or auto_title(extracted["keywords"], clue)
     eid = create_event(
         title=final_title,
         clue_type=clue_type,
@@ -248,10 +280,13 @@ def create_batch(
         stem = _file_stem(orig_name)
         # 文件名只用来找时间线索，不混进关键词（"Screenshot_xxx" 是噪声词）
         hint_text = text + ("\n" + stem if stem else "")
-        kws = kw_mod.extract_keywords(text, topn=limit, noisy=True)
+        # 截图：先抓"主要内容"，界面词不算内容
+        content, kws = _extract_content(text, "image", limit)
         if not kws and stem:
             kws = kw_mod.extract_keywords(stem, topn=limit) or [{"word": stem[:40], "score": 0.8, "type": "term"}]
         intents = kw_mod.detect_intents(text)
+        if content.get("intent"):
+            intents = list(dict.fromkeys(list(intents) + [content["intent"]]))
         if job_mod.detect(text):
             intents = list(dict.fromkeys(list(intents) + ["job"]))
         items.append({
@@ -491,11 +526,75 @@ def _run_job_research(ev: dict, custom: str, on_progress=None, workers=None) -> 
     return result
 
 
+def _media_digest(ev: dict, result: dict) -> tuple:
+    """影视 / 资源类报告：只给"哪里能看、哪里能下"，不出现安装命令。"""
+    hits = result.get("hits") or []
+    stats = result.get("stats") or {}
+    kws = ev.get("keywords") or []
+    roles = {}
+    for k in kws:
+        if isinstance(k, dict) and k.get("role"):
+            roles.setdefault(k["role"], k.get("word") or "")
+    title = ev.get("title") or ev.get("id") or ""
+    lines = ["# 资源调查报告 · " + str(title), ""]
+    lines.append("- 主要内容: " + ("、".join(
+        (k.get("word") if isinstance(k, dict) else str(k)) for k in kws[:6]) or "-"))
+    if roles.get("work"):
+        lines.append("- 作品: " + roles["work"])
+    if roles.get("channel"):
+        lines.append("- 发布者: " + roles["channel"])
+    if roles.get("series"):
+        lines.append("- 系列: " + roles["series"])
+    if roles.get("genre"):
+        lines.append("- 题材: " + roles["genre"])
+    lines.append("- 命中条数: %d" % len(hits))
+    lines.append("- 渠道: " + ", ".join((stats.get("per_source") or {}).keys()))
+    lines.append("")
+    queries = result.get("queries") or []
+    if queries:
+        lines.append("## 用过的检索式")
+        lines.append("")
+        for q in queries[:10]:
+            lines.append("- " + str(q))
+        lines.append("")
+    res_hits = [h for h in hits if h.get("type") == "resource"]
+    other = [h for h in hits if h.get("type") != "resource"]
+    lines.append("## 资源链接（%d）" % len(res_hits))
+    lines.append("")
+    if res_hits:
+        for it in res_hits[:20]:
+            lines.append("- [" + str(it.get("title") or it.get("url")) + "](" + str(it.get("url")) + ")"
+                         + "  _(" + str(it.get("source")) + ")_")
+            if it.get("snippet"):
+                lines.append("  - " + str(it["snippet"])[:150])
+    else:
+        lines.append("- 暂未找到明确的下载/网盘链接，下面是相关页面")
+    lines.append("")
+    lines.append("## 相关页面（%d）" % len(other))
+    lines.append("")
+    for it in other[:20]:
+        extra = "  匹配：" + "、".join(it.get("matched") or []) if it.get("matched") else ""
+        lines.append("- [" + str(it.get("title")) + "](" + str(it.get("url")) + ")"
+                     + "  _(" + str(it.get("source")) + " · " + str(it.get("type_label") or "") + ")_" + extra)
+        if it.get("snippet"):
+            lines.append("  - " + str(it["snippet"])[:150])
+    lines.append("")
+    digest = "\n".join(lines)
+    summary = "找到 %d 条相关结果，其中 %d 条是明确的资源链接（%d 个渠道）。" % (
+        len(hits), len(res_hits), len(stats.get("per_source") or {}))
+    top = [h.get("title") for h in (res_hits or hits)[:3]]
+    if top:
+        summary += " 重点：" + "；".join(str(t)[:40] for t in top)
+    return digest, summary
+
+
 def build_digest(ev: dict, result: dict) -> tuple:
     """生成报告正文(markdown)与一句话结论。"""
     if "job" in (ev.get("intents") or []) or job_mod.detect(ev.get("ocr_text") or ev.get("clue") or ""):
         parsed = job_mod.parse(ev.get("ocr_text") or ev.get("clue") or "")
         return job_mod.build_digest(ev, parsed, result.get("hits") or [])
+    if any(i in ("media", "resource") for i in (ev.get("intents") or [])):
+        return _media_digest(ev, result)
     hits = result.get("hits") or []
     groups = result.get("groups") or {}
     software = result.get("software") or {}
@@ -665,6 +764,60 @@ def update_keywords(eid: str, words: list) -> dict:
     )
     add_history("keywords", ev.get("title") or eid, event_id=eid, detail="、".join(out[:12]))
     return get_event(eid)
+
+
+def reidentify_event(eid: str) -> dict:
+    """按"主要内容"规则重新识别关键词（截图里到底写了什么）。"""
+    ev = get_event(eid)
+    if not ev:
+        raise ValueError("事件不存在")
+    text = ev.get("ocr_text") or ev.get("clue") or ""
+    if not text.strip():
+        raise ValueError("这个事件没有留下原文，没法重新识别")
+    settings = get_settings()
+    limit = int(settings.get("max_keywords") or 12)
+    content, keywords = _extract_content(text, ev.get("clue_type") or "text", limit)
+    intents = kw_mod.detect_intents(text)
+    if content.get("intent"):
+        intents = list(dict.fromkeys(list(intents) + [content["intent"]]))
+    old = [(k.get("word") if isinstance(k, dict) else str(k)) for k in (ev.get("keywords") or [])]
+    new_words = [k["word"] for k in keywords]
+    patch = {"keywords": keywords, "intents": intents}
+    # 标题还是旧关键词拼出来的（"电影 / 图国"），一并换成主要内容
+    cur_title = (ev.get("title") or "").strip()
+    parts = [p.strip() for p in cur_title.replace("·", "/").split("/") if p.strip()]
+    pool = set(old) | {k["word"] for k in keywords}
+    auto_like = bool(parts) and all(p in pool for p in parts)
+    if len(parts) == 1 and parts[0] not in pool:
+        # 旧版本从垃圾关键词拼出来的标题（"Jll"/"Oryy"），也算自动生成
+        auto_like = True
+    if auto_like:
+        patch["title"] = content.get("title") or auto_title(keywords, ev.get("clue") or "")
+    update_event(eid, **patch)
+    add_event_log(
+        eid, "updated",
+        "关键词重新识别：%s → %s" % ("、".join(old[:8]) or "（空）", "、".join(new_words[:8]) or "（空）"),
+    )
+    add_history("keywords", ev.get("title") or eid, event_id=eid, detail="重新识别：" + "、".join(new_words[:12]))
+    return get_event(eid)
+
+
+def rerun_all_events(only_pending: bool = True) -> list:
+    """把待处理的事件全部重新调查一遍（改了识别规则之后用得上）。"""
+    rows = list_events()
+    out = []
+    for row in rows:
+        eid = row.get("id")
+        ev = get_event(eid)
+        if not ev:
+            continue
+        if only_pending and ev.get("status") not in (STATUS_AWAITING, STATUS_OPEN):
+            continue
+        update_event(eid, status=STATUS_OPEN, progress=0, stage="重新调查中", report={}, digest="", summary="", error="")
+        add_event_log(eid, "rerun", "批量重新调查")
+        start_investigation(eid)
+        out.append(eid)
+    return out
 
 
 def delete_event(eid: str) -> None:

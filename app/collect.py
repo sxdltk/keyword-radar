@@ -182,14 +182,66 @@ def _mods(intents: list) -> list:
     return out[:2]
 
 
+# 影视 / 资源类调查：只查网页类渠道，软件源（GitHub/npm/PyPI…）跟找片源毫无关系
+MEDIA_SOURCES = ("media", "bing", "cnweb", "bilibili")
+
+
+def _media_queries(keywords: list) -> list:
+    """按主体（片名 / 账号 / 系列）拼出"哪里能看、哪里能下"的检索式。"""
+    roles = {}
+    for k in keywords or []:
+        if not isinstance(k, dict):
+            continue
+        role = (k.get("role") or "").strip()
+        word = (k.get("word") or "").strip()
+        if role and word and role not in roles:
+            roles[role] = word
+    work = roles.get("work") or ""
+    channel = roles.get("channel") or ""
+    series = roles.get("series") or ""
+    genre = roles.get("genre") or ""
+    base = (work + " " + genre).strip() if work else ""
+    out = []
+    if base:
+        out.append(base + " 在线观看 完整版")
+        out.append(base + " 免费观看 高清")
+        out.append(base + " 下载 资源")
+    if channel and work:
+        out.append(channel + " " + work)
+    if channel:
+        out.append(channel + " 合集 全集")
+    if series:
+        out.append(series + " 在线观看")
+        out.append(series + " 下载")
+    seen, uniq = set(), []
+    for q in out:
+        q = (q or "").strip()
+        if q and q.lower() not in seen:
+            seen.add(q.lower())
+            uniq.append(q)
+    return uniq
+
+
 def build_plan(keywords: list, raw_queries: list, forced: dict, sources: list, intents: list) -> list:
     plan = []
     mods = _mods(intents)
+    is_media = any(i in ("media", "resource") for i in (intents or []))
+    media_qs = _media_queries(keywords) if is_media else []
     words = []
     for k in keywords or []:
         w = (k.get("word") if isinstance(k, dict) else str(k)).strip()
         if w and w not in words:
             words.append(w)
+    # 影视类只用主体词（片名 / 账号），题材词单独搜没意义
+    if is_media:
+        role_words = []
+        for k in keywords or []:
+            if isinstance(k, dict) and (k.get("role") or "") in ("work", "channel", "series"):
+                w = (k.get("word") or "").strip()
+                if w and w not in role_words:
+                    role_words.append(w)
+        if role_words:
+            words = role_words
     for pid in sources or []:
         p = PROVIDERS.get(pid)
         if not p:
@@ -199,9 +251,12 @@ def build_plan(keywords: list, raw_queries: list, forced: dict, sources: list, i
         if "keyword" in p.supports:
             qs.extend(words[:cap])
         if "query" in p.supports:
-            for w in words[:3]:
-                for m in mods:
-                    qs.append(f"{w} {m}")
+            if media_qs:
+                qs.extend(media_qs)
+            else:
+                for w in words[:3]:
+                    for m in mods:
+                        qs.append(f"{w} {m}")
             qs.extend(raw_queries)
         qs.extend(forced.get(pid, []))
         seen = set()
@@ -251,7 +306,11 @@ def run_collection(
 
     enabled = [s for s in (sources or []) if s in PROVIDERS]
     if not enabled:
-        enabled = list(PROVIDERS.keys())
+        if any(i in ("media", "resource") for i in (intents or [])):
+            # 影视 / 资源类：默认只查网页类渠道，别把一堆软件源混进来
+            enabled = [s for s in MEDIA_SOURCES if s in PROVIDERS]
+        else:
+            enabled = list(PROVIDERS.keys())
     plan = build_plan(kws, raw_queries, forced, enabled, intents)
 
     hits, errors, counts = [], {}, {}
@@ -309,11 +368,11 @@ def run_collection(
         groups.setdefault(h.get("type") or "other", []).append(h)
     ordered_groups = {
         k: groups[k]
-        for k in ("deployment", "tutorial", "source_code", "software", "package", "model", "video", "discussion", "docs", "web", "other")
+        for k in ("resource", "deployment", "tutorial", "source_code", "software", "package", "model", "video", "discussion", "docs", "web", "other")
         if k in groups
     }
 
-    software = _build_software(raw_hits, kws)
+    software = _build_software(raw_hits, kws, intents)
 
     result = {
         "hits": hits,
@@ -333,7 +392,10 @@ def run_collection(
     return result
 
 
-def _build_software(hits: list, keywords: list) -> dict:
+def _build_software(hits: list, keywords: list, intents: list = None) -> dict:
+    # 影视 / 资源类调查不装软件，也不给安装命令——用户要的是资源链接
+    if any(i in ("media", "resource") for i in (intents or [])):
+        return {"installs": [], "downloads": [], "packages": []}
     installs = []
     downloads = []
     packages = []

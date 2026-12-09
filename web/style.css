@@ -25,6 +25,7 @@ main{padding:22px 26px 60px;max-width:1440px;margin:0 auto}
 .grid{display:grid;grid-template-columns:340px minmax(420px,1fr);gap:18px;align-items:start}
 @media(max-width:1000px){.grid{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin-bottom:18px}
+.head-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .card-head{display:flex;align-items:center;gap:12px;margin-bottom:14px}
 .card-head h2{font-size:14px;margin:0;letter-spacing:.4px;color:#cfd6e6}
 .sub-head{margin-top:20px;padding-top:16px;border-top:1px dashed var(--line)}

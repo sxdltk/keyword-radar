@@ -722,6 +722,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(ev)
                 return
 
+            if path == "/api/events/rerun-all":
+                data = self._json_body()
+                ids = events_mod.rerun_all_events(only_pending=bool(data.get("only_pending", True)))
+                self._json({"ok": True, "count": len(ids), "ids": ids})
+                return
+
             if path.startswith("/api/events/"):
                 rest = path[len("/api/events/"):]
                 eid, _, action = rest.partition("/")
@@ -737,6 +743,8 @@ class Handler(BaseHTTPRequestHandler):
                         ev = events_mod.rerun_event(eid)
                     elif action == "read":
                         ev = events_mod.mark_read(eid)
+                    elif action == "reidentify":
+                        ev = events_mod.reidentify_event(eid)
                     elif action == "keywords":
                         words = data.get("keywords")
                         if not isinstance(words, list):

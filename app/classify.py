@@ -12,7 +12,8 @@ TYPE_LABELS = {
     "package": "软件包",
     "software": "软件下载",
     "model": "模型/数据集",
-    "video": "视频教程",
+    "video": "视频",
+    "resource": "影视资源",
     "discussion": "问答讨论",
     "docs": "文档",
     "web": "网页",
@@ -38,6 +39,8 @@ INTENT_TYPE_BONUS = {
     "download": ("software", "package"),
     "comparison": ("web", "discussion"),
     "api": ("docs", "source_code"),
+    "media": ("resource", "video"),
+    "resource": ("resource", "video"),
 }
 
 
@@ -51,6 +54,15 @@ def classify(hit: dict, intents: list) -> str:
 
     if meta.get("assets"):
         return "software"
+    if meta.get("resource"):
+        return "resource"
+    if url.startswith("magnet:") or ".torrent" in url or "ed2k://" in url:
+        return "resource"
+    if any(h in (urlparse(url).netloc or "") for h in (
+        "pan.baidu.com", "aliyundrive.com", "pan.quark.cn", "115.com", "lanzou",
+        "123pan.com", "weiyun.com", "ksyun.com",
+    )):
+        return "resource"
     if source == "github" or "github.com" in url:
         if "/releases" in url or "/releases/" in url:
             return "software"
