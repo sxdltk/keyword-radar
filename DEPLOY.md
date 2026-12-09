@@ -1,32 +1,26 @@
 # 部署说明 · 关键词雷达 Keyword Radar（本机 instabox）
 
-## 访问
+## 访问方式
 
-| 项 | 值 |
-| --- | --- |
-| 公网地址 | https://8848-agq5qvrbk3hnjdvvdgkiproj3u.instabox.tech |
-| 带令牌地址 | 见本机私有文件 `DEPLOY.local.md`（已 gitignore，不入库） |
-| 本机端口 | 0.0.0.0:8848 |
-| 机器 ID | m_agq5qvrbk3hnjdvvdgkiproj3u（name: sxdltk） |
+本机的实际访问地址、端口模式与令牌**只保存在 `DEPLOY.local.md`**（已加入 .gitignore，不入库）。
+本文件只留通用的模式切换与运维命令。
 
-该端口当前是 **public** 模式：任何拿到上面地址的人都能直接打开，**不需要令牌**（临时测试用）。
-
-> ⚠️ 端口令牌只保存在本机 `DEPLOY.local.md`（已加入 .gitignore），**不入库**；
-> 仓库里只留访问地址与运维命令。2026-12-09 之前有一版令牌曾出现在公开仓库里，已轮换作废。
-
-测试结束后建议切回私有：
+端口有三种状态：
 
 ```bash
-instabox-port publish 8848 --private                       # 切回私有（裸地址返回 401）
-instabox-port publish 8848 --private --rotate-token       # 切回私有并换一个新令牌
-instabox-port unpublish 8848                              # 直接下线
+instabox-port publish 8848 --public                       # 公开：裸地址即可访问
+instabox-port publish 8848 --private                      # 私有：裸地址 401，需带令牌
+instabox-port publish 8848 --private --rotate-token      # 私有并强制换新令牌
+instabox-port unpublish 8848                             # 直接下线
 ```
 
-> public 期间，平台没有登录页，任何人都能创建事件、读取历史报告、导出数据。
-> 如果需要保留公开访问但加一道门，可以用应用自身的口令：
-> 在 `/data/workspace/keyword-radar/.kr-env` 里加 `KR_AUTH_USER=xxx` 与 `KR_AUTH_PASS=yyy`，
-> 然后 `pkill -f "[k]eyword-radar/run.py"` 让守护脚本自动拉起新进程。
-> 当前本机实例未设置这两个变量，是彻底免登录状态。
+> ⚠️ 公网暴露期间请务必注意：
+> 平台没有登录页，任何拿到地址的人都能创建事件、读取历史报告、导出数据。
+> 想保留公开访问但加一道门，就用应用自身的口令（在 `.kr-env` 里设
+> `KR_AUTH_USER` / `KR_AUTH_PASS` 或 `KR_AUTH_TOKEN`，然后重启守护进程）。
+>
+> 令牌只保存在本机 `DEPLOY.local.md`，**不入库**；2026-12-09 之前有一版令牌曾出现在公开仓库里，
+> 已轮换作废（实测旧令牌返回 403）。
 
 ## 进程与数据
 
