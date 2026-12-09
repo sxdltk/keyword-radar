@@ -1039,16 +1039,12 @@ async function loadSources() {
 
 /* 登记表单：搜集渠道多选（空 = 全部渠道） */
 function renderEvSources() {
-  const cats = {};
-  S.sourceDefs.forEach((s) => { (cats[s.category] = cats[s.category] || []).push(s); });
   const box = $("#evSourcesList");
   if (!box) return;
-  box.innerHTML = Object.keys(cats).map((cat) =>
-    '<div style="font-size:11px;color:#5f6a7e;margin:6px 0 2px">' + esc(SRC_CAT_NAMES[cat] || cat) + "</div>" +
-    cats[cat].map((s) =>
-      '<label class="msel-item"><input type="checkbox" value="' + s.id + '"' +
-      (EV.evSources.has(s.id) ? " checked" : "") + ">" + esc(s.label) +
-      '<span class="cat">' + esc(SRC_CAT_NAMES[cat] || cat) + "</span></label>").join("")).join("");
+  box.innerHTML = S.sourceDefs.map((s) =>
+    '<label class="msel-item"><input type="checkbox" value="' + s.id + '"' +
+    (EV.evSources.has(s.id) ? " checked" : "") + '><span class="nm">' + esc(s.label) + "</span>" +
+    '<span class="cat">' + esc(SRC_CAT_NAMES[s.category] || s.category) + "</span></label>").join("");
   $$("#evSourcesList input").forEach((cb) => cb.addEventListener("change", () => {
     if (cb.checked) EV.evSources.add(cb.value); else EV.evSources.delete(cb.value);
     renderEvSourcesLabel();
@@ -1060,7 +1056,7 @@ function renderEvSourcesLabel() {
   const btn = $("#evSourcesBtn");
   if (!btn) return;
   const n = EV.evSources.size, total = S.sourceDefs.length;
-  const label = n === 0 ? "全部渠道（一个没勾 = 全部）"
+  const label = n === 0 ? "全部渠道（没勾＝全部）"
     : n >= total ? "全部渠道（" + total + " 个）"
     : "已选 " + n + " / " + total + " 个渠道";
   const el = btn.querySelector(".msel-label");
@@ -1075,7 +1071,20 @@ function renderEvSourcesLabel() {
   if (!btn) return;
   btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    $("#evSourcesPanel").classList.toggle("hidden");
+    const wrap = $("#evSources");
+    const panel = $("#evSourcesPanel");
+    if (!panel.classList.contains("hidden")) {
+      panel.classList.add("hidden");
+      wrap.classList.remove("open");
+      return;
+    }
+    panel.classList.remove("hidden");
+    wrap.classList.add("open");
+    // 下方空间不够就往上弹，别挡住"登记并开始调查"
+    panel.classList.remove("up");
+    const r = btn.getBoundingClientRect();
+    const need = panel.offsetHeight + 12;
+    if (r.bottom + need > window.innerHeight - 8 && r.top > need) panel.classList.add("up");
   });
   $("#evSourcesAll").addEventListener("click", (e) => {
     e.stopPropagation();
@@ -1089,7 +1098,10 @@ function renderEvSourcesLabel() {
   });
   document.addEventListener("click", (e) => {
     const wrap = $("#evSources");
-    if (wrap && !wrap.contains(e.target)) $("#evSourcesPanel").classList.add("hidden");
+    if (wrap && !wrap.contains(e.target)) {
+      $("#evSourcesPanel").classList.add("hidden");
+      wrap.classList.remove("open");
+    }
   });
 })();
 
