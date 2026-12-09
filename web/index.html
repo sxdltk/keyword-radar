@@ -228,6 +228,39 @@
       </div>
     </div>
     <div class="card">
+      <div class="card-head"><h2>链接推送</h2></div>
+      <p class="muted">调查每查到一条链接，就单独往这个地址发一份（一条链接一次请求），方便你直接收链接自己用。跟上面的"事件通知"是两条独立通道，互不影响。</p>
+      <div class="form-grid">
+        <label class="field"><span>链接推送地址</span><input id="lwUrl" placeholder="https://webhook.example.com/simple/xxxx"></label>
+        <label class="field"><span>载荷格式</span>
+          <select id="lwFormat">
+            <option value="json">JSON（含标题 / 来源 / 摘要）</option>
+            <option value="text">纯文本（只有链接）</option>
+          </select>
+        </label>
+        <label class="field"><span>单次最多推送条数</span><input id="lwLimit" type="number" min="10" max="2000"></label>
+      </div>
+      <div class="actions">
+        <button class="btn primary" id="saveLinkWebhook">保存链接推送</button>
+        <button class="btn ghost" id="testLinkWebhook">发一条测试</button>
+        <span class="hint" id="lwHint"></span>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>站点 Cookie（登录后才能读的站点）</h2></div>
+      <p class="muted">恩山无线、吾爱破解这类站点，部分内容要登录才看得到。把浏览器里复制的 Cookie 粘到对应域名下，"读页面"就会带上它。Cookie 只存在本机数据库，不进 Git、不外发。</p>
+      <div class="form-grid">
+        <label class="field"><span>域名</span><input id="ckDomain" placeholder="right.com.cn"></label>
+        <label class="field"><span>Cookie（name=value; name2=value2）</span><input id="ckValue" type="password" placeholder="从浏览器开发者工具复制"></label>
+      </div>
+      <div class="actions">
+        <button class="btn primary" id="saveCookie">保存 Cookie</button>
+        <button class="btn ghost" id="clearCookie">删除该域名</button>
+        <span class="hint" id="ckHint"></span>
+      </div>
+      <div class="hint" id="ckList" style="margin-top:10px"></div>
+    </div>
+    <div class="card">
       <div class="card-head"><h2>云端模型（可选）</h2></div>
       <p class="muted">默认使用本地离线识别（tesseract OCR + jieba）。填入 API Key 后，截图与线索会额外交给视觉大模型理解，关键词更准。</p>
       <div class="form-grid">

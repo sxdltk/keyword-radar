@@ -40,6 +40,7 @@ from app.store import (
     get_task,
     init_db,
     list_favorites,
+    list_history,
     list_tasks,
     toggle_favorite,
     update_task,
@@ -96,6 +97,46 @@ def first_part(parts: dict, *names: str) -> dict:
         if items:
             return items[0]
     return {}
+
+
+def _mask_notify(conf: dict) -> dict:
+    """通知配置回显时把链接推送地址脱敏。
+
+    推送地址本身就是一段密钥（谁拿到谁就能往里推），公网实例上不能明文回显。
+    """
+    out = dict(conf or {})
+    url = str(out.get("link_webhook_url") or "")
+    if url:
+        out["link_webhook_url"] = ("*" * 10 + url[-6:]) if len(url) > 12 else "*" * len(url)
+        out["has_link_webhook"] = True
+    else:
+        out["has_link_webhook"] = False
+    return out
+
+
+def _merge_site_cookies(incoming) -> dict:
+    """合并站点 Cookie。
+
+    "__keep__" / 脱敏串 = 保持原样；空串 = 删掉这个域名；其它 = 覆盖。
+    """
+    from app.store import get_setting
+
+    cur = get_setting("site_cookies") or {}
+    if not isinstance(cur, dict):
+        cur = {}
+    out = dict(cur)
+    for dom, raw in (incoming or {}).items():
+        val = str(raw or "")
+        dom = str(dom).strip()
+        if not dom:
+            continue
+        if not val:
+            out.pop(dom, None)
+        elif val == "__keep__" or val.startswith("*"):
+            continue
+        else:
+            out[dom] = val
+    return out
 
 
 def merge_keywords(base: list, extra: list, limit: int = 16) -> list:
@@ -312,6 +353,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/settings":
                 s = get_settings()
+                # 站点 Cookie 是登录凭据，只回显"哪些域名配了"
+                cookies = s.get("site_cookies") or {}
+                s["site_cookies"] = {str(k): bool(v) for k, v in cookies.items()} if isinstance(cookies, dict) else {}
                 llm = dict(s.get("llm") or {})
                 key = llm.get("api_key") or ""
                 llm["api_key"] = ("*" * 4 + key[-4:]) if key else ""
@@ -324,7 +368,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(s)
                 return
             if path == "/api/history":
-                self._json({"tasks": list_tasks()})
+                # 活动记录（细粒度）+ 事件台账（所有事件，含已结案的）
+                ledger = []
+                for ev in events_mod.list_events(limit=200):
+                    ledger.append({
+                        "kind": "event",
+                        "title": ev.get("title") or ev.get("id"),
+                        "event_id": ev.get("id"),
+                        "url": "",
+                        "detail": "%s · %d 条资料" % (ev.get("status_label") or ev.get("status") or "",
+                                                   ev.get("hit_count") or 0),
+                        "at": ev.get("updated_at") or ev.get("created_at") or 0,
+                    })
+                self._json({"tasks": list_tasks(), "entries": list_history(limit=300),
+                            "events": ledger})
                 return
             if path == "/api/favorites":
                 self._json({"favorites": list_favorites()})
@@ -443,7 +500,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(notify_mod.inbox(unread_only=unread_only, since=since))
                 return
             if path == "/api/settings/notify":
-                self._json(notify_mod.channels())
+                self._json(_mask_notify(notify_mod.channels()))
                 return
             if path == "/api/summary":
                 url = (query.get("url") or [""])[0].strip()
@@ -456,7 +513,11 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"error": "抓取失败: " + str(exc)[:200]}, 502)
                     return
                 blocked = page.get("blocked") or ""
-                summ = llm_mod.summarize(page.get("text") or "", url)
+                err = page.get("error") or ""
+                body = page.get("text") or ""
+                if err and not blocked:
+                    blocked = err
+                summ = llm_mod.summarize(body, url)
                 self._json(
                     {
                         "url": url,
@@ -464,9 +525,11 @@ class Handler(BaseHTTPRequestHandler):
                         "summary": summ.get("summary") or "",
                         "bullets": summ.get("bullets") or [],
                         "engine": summ.get("engine") or "",
-                        "preview": (page.get("text") or "")[:1200],
+                        "preview": body[:1200],
+                        "text_len": len(body),
                         "cached": page.get("cached", False),
                         "blocked": blocked,
+                        "error": err,
                     }
                 )
                 return
@@ -674,10 +737,16 @@ class Handler(BaseHTTPRequestHandler):
                         ev = events_mod.rerun_event(eid)
                     elif action == "read":
                         ev = events_mod.mark_read(eid)
+                    elif action == "keywords":
+                        words = data.get("keywords")
+                        if not isinstance(words, list):
+                            self._json({"error": "缺少 keywords"}, 400)
+                            return
+                        ev = events_mod.update_keywords(eid, words)
+                        if data.get("rerun"):
+                            events_mod.rerun_event(eid)
                     elif action == "delete":
-                        from app.store import delete_event
-
-                        delete_event(eid)
+                        events_mod.delete_event(eid)
                         self._json({"ok": True})
                         return
                     else:
@@ -700,7 +769,13 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/settings/notify":
                 data = self._json_body()
-                self._json(notify_mod.save_channels(data))
+                data = dict(data or {})
+                cur = notify_mod.channels()
+                # 脱敏串表示"保持原样"，空串表示"清掉"
+                incoming = str(data.get("link_webhook_url") or "")
+                if incoming.startswith("*"):
+                    data["link_webhook_url"] = cur.get("link_webhook_url") or ""
+                self._json(_mask_notify(notify_mod.save_channels(data)))
                 return
 
             if path == "/api/notify/test":
@@ -717,6 +792,22 @@ class Handler(BaseHTTPRequestHandler):
                         self._json({"error": "发送失败：" + str(exc)[:200]}, 502)
                         return
                     self._json({"ok": True})
+                    return
+                if channel == "link_webhook":
+                    conf = notify_mod.channels()
+                    if not conf.get("link_webhook_url"):
+                        self._json({"error": "请先填写链接推送地址"}, 400)
+                        return
+                    out = notify_mod.push_links(
+                        "test",
+                        "关键词雷达测试",
+                        [{"title": "测试链接", "url": "https://example.com/kr-test",
+                          "source": "test", "snippet": "收到即代表链接推送配置成功"}],
+                    )
+                    if out.get("failed"):
+                        self._json({"error": "发送失败：%d 条" % out.get("failed")}, 502)
+                        return
+                    self._json({"ok": True, "sent": out.get("sent", 0)})
                     return
                 if channel == "email":
                     conf = notify_mod.channels()
@@ -742,12 +833,16 @@ class Handler(BaseHTTPRequestHandler):
                         str(data.get("title") or ""),
                         str(data.get("source") or ""),
                         str(data.get("note") or ""),
+                        str(data.get("event_id") or ""),
                     )
                 )
                 return
 
             if path == "/api/settings":
                 data = self._json_body()
+                data = dict(data or {})
+                if "site_cookies" in data:
+                    data["site_cookies"] = _merge_site_cookies(data.get("site_cookies"))
                 saved = save_settings(data)
                 llm = dict(saved.get("llm") or {})
                 key = llm.get("api_key") or ""

@@ -3,7 +3,7 @@
 /* ===================== 共享工具 ===================== */
 const S = { keywords: [], intents: [], sources: new Set(), sourceDefs: [], taskId: null,
   results: [], groups: {}, software: null, ocrText: "", inputText: "", mode: "image" };
-const EV = { list: [], overview: null, filter: "all", current: null, typeFilter: "all", clueType: "text", image: null, images: [], acc: {}, hitsExpanded: false, evSources: new Set(), evSrcFilter: new Set(), evTextFilter: "", evTimeFilter: "all" };
+const EV = { list: [], overview: null, filter: "all", current: null, typeFilter: "all", clueType: "text", image: null, images: [], acc: {}, hitsExpanded: false, evSources: new Set(), evSrcFilter: new Set(), evTextFilter: "", evTimeFilter: "all", kwEdit: false, kwDraft: [] };
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -40,6 +40,27 @@ const BADGE = {
   model: "model", video: "video", discussion: "disc", software: "pkg", docs: "tut", web: ""
 };
 
+
+/* 图片放大：点缩略图开大图，点空白或 Esc 关闭 */
+function openLightbox(src, title) {
+  const old = document.querySelector(".lightbox");
+  if (old) old.remove();
+  const lb = document.createElement("div");
+  lb.className = "lightbox";
+  const img = document.createElement("img");
+  img.src = src;
+  img.alt = title || "";
+  const btn = document.createElement("button");
+  btn.className = "lightbox-close";
+  btn.textContent = "✕ 关闭";
+  lb.appendChild(img);
+  lb.appendChild(btn);
+  const close = () => { lb.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = (e) => { if (e.key === "Escape") close(); };
+  lb.addEventListener("click", (e) => { if (e.target === lb || e.target === btn) close(); });
+  document.addEventListener("keydown", onKey);
+  document.body.appendChild(lb);
+}
 /* 结果卡片（搜集台与事件台共用） */
 function hitCard(h, idx) {
   const meta = h.meta || {};
@@ -69,12 +90,12 @@ function hitCard(h, idx) {
     "</div></div>";
 }
 
-function bindHitCards(root, list) {
+function bindHitCards(root, list, eventId) {
   root.querySelectorAll(".item").forEach((el) => {
     const h = list[Number(el.dataset.idx)];
     if (!h) return;
     el.querySelector('[data-act="sum"]').addEventListener("click", () => openSummary(h));
-    el.querySelector('[data-act="fav"]').addEventListener("click", () => toggleFav(h));
+    el.querySelector('[data-act="fav"]').addEventListener("click", () => toggleFav(h, eventId));
     el.querySelector('[data-act="copy"]').addEventListener("click", () => {
       navigator.clipboard.writeText(h.url).then(() => toast("链接已复制")).catch(() => toast(h.url));
     });
@@ -346,6 +367,40 @@ function typeFilterRow(hits, groups, active) {
       esc(TYPE_LABEL[k] || k) + " " + counts[k] + "</span>").join("");
 }
 
+
+/* 关键词编辑：增删改，改完可以只保存，也可以顺手重新调查 */
+function renderKwBlock(ev, kws) {
+  const words = (ev.keywords || []).map((k) => (k.word || k));
+  if (!EV.kwEdit) {
+    return '<div class="chips" style="margin-bottom:12px">' + (ev.keywords || []).map((k) =>
+      '<span class="chip">' + esc(k.word || k) + '<span class="w">' + Math.round((k.score || 0) * 100) + "</span></span>").join("") +
+      '<button class="btn ghost small" data-kw-edit="1">编辑关键词</button></div>';
+  }
+  const draft = EV.kwDraft && EV.kwDraft.length ? EV.kwDraft : words;
+  return '<div class="kw-edit" id="kwEditBox">' +
+    draft.map((w, i) => '<span class="chip">' + esc(w) + '<span class="x" data-kw-del="' + i + '">✕</span></span>').join("") +
+    '<input id="kwNew" placeholder="输入新关键词，回车添加">' +
+    '<button class="btn primary small" data-kw-save="1">保存</button>' +
+    '<button class="btn ghost small" data-kw-save-rerun="1">保存并重新调查</button>' +
+    '<button class="btn ghost small" data-kw-cancel="1">取消</button></div>';
+}
+
+async function saveKeywords(rerun) {
+  const ev = EV.current;
+  if (!ev) return;
+  const draft = EV.kwDraft && EV.kwDraft.length ? EV.kwDraft : (ev.keywords || []).map((k) => (k.word || k));
+  try {
+    await api("/api/events/" + ev.id + "/keywords", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keywords: draft, rerun: !!rerun }),
+    });
+    EV.kwEdit = false;
+    EV.kwDraft = [];
+    toast(rerun ? "关键词已保存，正在重新调查" : "关键词已保存");
+    await loadEvents();
+    await selectEvent(ev.id);
+  } catch (err) { toast("保存失败：" + err.message); }
+}
 /* ===================== 顶部导航 ===================== */
 $$(".tab").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -655,6 +710,8 @@ async function selectEvent(id) {
   EV.evSrcFilter.clear();
   EV.evTextFilter = "";
   EV.evTimeFilter = "all";
+  EV.kwEdit = false;
+  EV.kwDraft = [];
   EV.hitsExpanded = false;
   renderEventDetail(ev);
   renderEventList();
@@ -706,11 +763,11 @@ function renderEventDetail(ev) {
   const shots = ev.images || [];
   if (shots.length > 1) {
     html += '<div class="shot-strip">' + shots.map((im, i) =>
-      '<a class="shot" href="/api/events/' + esc(ev.id) + '/image/' + i + '" target="_blank" rel="noopener">' +
+      '<div class="shot" data-zoom="/api/events/' + esc(ev.id) + '/image/' + i + '" data-zoom-title="' + esc(im.title || ("截图 " + (i + 1))) + '">' +
       '<img src="/api/events/' + esc(ev.id) + '/image/' + i + '" alt="线索截图 ' + (i + 1) + '">' +
-      '<span>' + esc(im.title || ("截图 " + (i + 1))) + "</span></a>").join("") + "</div>";
+      '<span>' + esc(im.title || ("截图 " + (i + 1))) + "</span></div>").join("") + "</div>";
   } else if (ev.image_path) {
-    html += '<div class="clue-box' + (jobDataEarly ? " job-shot" : "") + '"><img src="/api/events/' + esc(ev.id) + '/image" alt="线索截图"></div>';
+    html += '<div class="clue-box' + (jobDataEarly ? " job-shot" : "") + '"><img data-zoom="/api/events/' + esc(ev.id) + '/image" src="/api/events/' + esc(ev.id) + '/image" alt="线索截图"></div>';
   }
   if (ev.clue) {
     html += '<div class="clue-box">' + esc(ev.clue).slice(0, 1200) + "</div>";
@@ -724,9 +781,8 @@ function renderEventDetail(ev) {
       (jp.salary ? '<span class="chip">薪资 ' + esc(jp.salary) + "</span>" : "") +
       (jp.email ? '<span class="chip">投递 ' + esc(jp.email) + "</span>" : "") +
       "</div>";
-  } else if (kws.length) {
-    html += '<div class="chips" style="margin-bottom:12px">' + kws.map((k) =>
-      '<span class="chip">' + esc(k.word || k) + '<span class="w">' + Math.round((k.score || 0) * 100) + "</span></span>").join("") + "</div>";
+  } else if (kws.length || EV.kwEdit) {
+    html += renderKwBlock(ev, kws);
   }
 
   const relList = ev.related || [];
@@ -824,6 +880,47 @@ function renderEventDetail(ev) {
       if (el.dataset.acc) EV.acc[el.dataset.acc] = wantOpen;
     });
   }));
+  /* 图片点开放大 */
+  box.querySelectorAll("[data-zoom]").forEach((el) => el.addEventListener("click", () => {
+    openLightbox(el.dataset.zoom, el.dataset.zoomTitle || "");
+  }));
+  /* 关键词编辑 */
+  const kwEditBtn = box.querySelector("[data-kw-edit]");
+  if (kwEditBtn) kwEditBtn.addEventListener("click", () => {
+    EV.kwDraft = (EV.current.keywords || []).map((k) => (k.word || k));
+    EV.kwEdit = true;
+    renderEventDetail(EV.current);
+  });
+  box.querySelectorAll("[data-kw-del]").forEach((el) => el.addEventListener("click", () => {
+    const i = Number(el.dataset.kwDel);
+    const words = EV.kwDraft && EV.kwDraft.length ? EV.kwDraft : (EV.current.keywords || []).map((k) => (k.word || k));
+    EV.kwDraft = words.filter((_, idx) => idx !== i);
+    renderEventDetail(EV.current);
+  }));
+  const kwCancel = box.querySelector("[data-kw-cancel]");
+  if (kwCancel) kwCancel.addEventListener("click", () => {
+    EV.kwEdit = false;
+    EV.kwDraft = [];
+    renderEventDetail(EV.current);
+  });
+  const kwSave = box.querySelector("[data-kw-save]");
+  if (kwSave) kwSave.addEventListener("click", () => saveKeywords(false));
+  const kwSaveRun = box.querySelector("[data-kw-save-rerun]");
+  if (kwSaveRun) kwSaveRun.addEventListener("click", () => saveKeywords(true));
+  const kwNew = box.querySelector("#kwNew");
+  if (kwNew) kwNew.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const w = kwNew.value.trim();
+    if (!w) return;
+    const words = EV.kwDraft && EV.kwDraft.length ? EV.kwDraft : (EV.current.keywords || []).map((k) => (k.word || k));
+    if (!words.some((x) => x.toLowerCase() === w.toLowerCase())) {
+      EV.kwDraft = words.concat([w]);
+    }
+    renderEventDetail(EV.current);
+    const box2 = $("#kwNew");
+    if (box2) box2.focus();
+  });
   const moreBtn = box.querySelector("[data-more-hits]");
   if (moreBtn) moreBtn.addEventListener("click", () => {
     EV.hitsExpanded = true;
@@ -835,7 +932,7 @@ function renderEventDetail(ev) {
   const resBox = box.querySelector("#evResults");
   const baseHits = filterHits(hits);
   const hitList = EV.typeFilter === "all" ? baseHits : baseHits.filter((h) => h.type === EV.typeFilter);
-  if (resBox) bindHitCards(resBox, hitList);
+  if (resBox) bindHitCards(resBox, hitList, ev.id);
   /* 调查资料筛选：渠道多选 / 关键词 / 时间 */
   const srcRow = box.querySelector("#evSrcRow");
   if (srcRow) {
@@ -1216,7 +1313,12 @@ async function openSummary(r) {
     const data = await api("/api/summary?url=" + encodeURIComponent(r.url));
     let html = '<div style="font-size:15px;font-weight:600;margin-bottom:8px">' + esc(data.title || r.title) + "</div>";
     html += '<div class="muted">' + esc(data.url) + " · 引擎 " + esc(data.engine) + "</div>";
-    if (data.blocked) html += '<div style="margin:10px 0;color:#f2b155">' + esc(data.blocked) + "</div>";
+    if (data.blocked) {
+      html += '<div style="margin:10px 0;color:#f2b155">' + esc(data.blocked) + "</div>";
+      html += '<div class="muted" style="margin:6px 0">这个站点要登录或有人机校验时，可在「设置 → 站点 Cookie」里贴上你自己账号的 Cookie，之后再读一次就通了。</div>';
+      html += '<div style="margin:8px 0"><a href="' + esc(data.url) + '" target="_blank" rel="noreferrer">用浏览器直接打开这个页面</a></div>';
+    }
+    if (data.error) html += '<div style="margin:10px 0;color:#e07a5f">' + esc(data.error) + "</div>";
     if (data.summary) html += '<div style="margin:10px 0">' + esc(data.summary) + "</div>";
     if ((data.bullets || []).length) {
       html += "<ul>" + data.bullets.map((b) => "<li>" + esc(b) + "</li>").join("") + "</ul>";
@@ -1227,28 +1329,77 @@ async function openSummary(r) {
   }
 }
 
-async function toggleFav(r) {
+async function toggleFav(r, eventId) {
   try {
+    // event_id：收藏记在事件名下，之后改关键词、重新调查都跟着这个事件
     const res = await api("/api/favorite", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: r.url, title: r.title, source: r.source })
+      body: JSON.stringify({ url: r.url, title: r.title, source: r.source, event_id: eventId || "" })
     });
     toast(res.favorited ? "已收藏" : "已取消收藏");
   } catch (err) { toast("操作失败：" + err.message); }
 }
 
+/* 从收藏/历史跳回事件台并选中某个事件 */
+function gotoConsole(eid) {
+  $$(".tab").forEach((x) => x.classList.remove("active"));
+  $('.tab[data-view="console"]').classList.add("active");
+  $$(".view").forEach((v) => v.classList.add("hidden"));
+  $("#view-console").classList.remove("hidden");
+  loadEvents();
+  if (eid) selectEvent(eid);
+}
 /* 历史 / 收藏 */
+const HIST_KIND = {
+  read: "读过页面", read_fail: "读取失败", report: "调查完成",
+  closed: "已结案", deleted: "已删除", keywords: "改过关键词",
+};
+
 async function loadHistory() {
   const data = await api("/api/history");
   const box = $("#historyList");
-  if (!(data.tasks || []).length) { box.innerHTML = '<div class="empty">还没有历史任务</div>'; return; }
-  box.innerHTML = data.tasks.map((t) => {
-    const kws = (t.keywords || []).map((k) => (k.word || k)).slice(0, 6).join("、");
-    return '<div class="hist"><span class="dot ' + esc(t.status) + '"></span>' +
-      '<div class="t"><b>' + esc(t.title || t.id) + "</b><div>" + new Date((t.created_at || 0) * 1000).toLocaleString() + " · " + esc(kws) + "</div></div>" +
-      '<button class="mini" data-open="' + esc(t.id) + '">打开</button>' +
-      '<button class="mini" data-del="' + esc(t.id) + '">删除</button></div>';
-  }).join("");
+  const entries = data.entries || [];
+  const tasks = data.tasks || [];
+  const ledger = data.events || [];
+  let html = "";
+  if (ledger.length) {
+    html += '<div class="card-head sub-head"><h2>事件台账</h2><span class="hint">' + ledger.length + " 个事件</span></div>";
+    html += ledger.map((e) => {
+      const st = (e.detail || "").split(" · ")[0];
+      return '<div class="hist-row"><span class="hist-kind">' + esc(st || "事件") + "</span>" +
+        '<div class="t" style="flex:1;min-width:0"><b>' + esc(e.title || "") + "</b>" +
+        '<div style="font-size:11px;color:#5d6577">' + new Date((e.at || 0) * 1000).toLocaleString() + "</div></div>" +
+        (e.event_id ? '<button class="mini" data-hv-event="' + esc(e.event_id) + '">打开</button>' : "") +
+        "</div>";
+    }).join("");
+  }
+  if (entries.length) {
+    html += '<div class="card-head sub-head"><h2>活动记录</h2><span class="hint">' + entries.length + " 条</span></div>";
+    html += entries.map((e) => {
+      const label = HIST_KIND[e.kind] || e.kind || "记录";
+      const jump = e.event_id ? '<button class="mini" data-hv-event="' + esc(e.event_id) + '">打开事件</button>' : "";
+      const link = e.url ? '<a class="mini" href="' + esc(e.url) + '" target="_blank" rel="noopener">打开页面</a>' : "";
+      return '<div class="hist-row"><span class="hist-kind">' + esc(label) + "</span>" +
+        '<div class="t" style="flex:1;min-width:0"><b>' + esc(e.title || "") + "</b>" +
+        (e.detail ? '<div style="font-size:11.5px;color:var(--muted)">' + esc(e.detail) + "</div>" : "") +
+        '<div style="font-size:11px;color:#5d6577">' + new Date((e.at || 0) * 1000).toLocaleString() + "</div></div>" +
+        link + jump + "</div>";
+    }).join("");
+  }
+  if (tasks.length) {
+    html += '<div class="card-head sub-head"><h2>检索任务</h2></div>' + tasks.map((t) => {
+      const kws = (t.keywords || []).map((k) => (k.word || k)).slice(0, 6).join("、");
+      return '<div class="hist"><span class="dot ' + esc(t.status) + '"></span>' +
+        '<div class="t"><b>' + esc(t.title || t.id) + "</b><div>" + new Date((t.created_at || 0) * 1000).toLocaleString() + " · " + esc(kws) + "</div></div>" +
+        '<button class="mini" data-open="' + esc(t.id) + '">打开</button>' +
+        '<button class="mini" data-del="' + esc(t.id) + '">删除</button></div>';
+    }).join("");
+  }
+  if (!html) html = '<div class="empty">还没有历史记录</div>';
+  box.innerHTML = html;
+  box.querySelectorAll("[data-hv-event]").forEach((b) => b.addEventListener("click", () => {
+    gotoConsole(b.dataset.hvEvent);
+  }));
   box.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", async () => {
     const task = await api("/api/task/" + b.dataset.open);
     $$(".tab").forEach((x) => x.classList.remove("active"));
@@ -1271,9 +1422,16 @@ async function loadFavorites() {
   const box = $("#favList");
   if (!(data.favorites || []).length) { box.innerHTML = '<div class="empty">还没有收藏</div>'; return; }
   box.innerHTML = data.favorites.map((f) =>
-    '<div class="hist"><div class="t"><b>' + esc(f.title || f.url) + "</b><div>" + esc(f.source || "") + " · " + esc(f.url) + "</div></div>" +
+    '<div class="hist"><div class="t"><b>' + esc(f.title || f.url) + "</b><div>" + esc(f.source || "") + " · " + esc(f.url) + "</div>" +
+    (f.event_title ? '<div style="font-size:11.5px;color:var(--muted)">属于事件：' + esc(f.event_title) + "</div>" : "") +
+    "</div>" +
+    (f.event_id && f.event_exists ? '<button class="mini" data-fav-event="' + esc(f.event_id) + '">打开事件</button>' :
+     (f.event_id ? '<span class="hint">事件已删除</span>' : "")) +
     '<a class="mini" href="' + esc(f.url) + '" target="_blank" rel="noopener">打开</a>' +
     '<button class="mini" data-unfav="' + esc(f.url) + '">取消收藏</button></div>').join("");
+  box.querySelectorAll("[data-fav-event]").forEach((b) => b.addEventListener("click", () => {
+    gotoConsole(b.dataset.favEvent);
+  }));
   box.querySelectorAll("[data-unfav]").forEach((b) => b.addEventListener("click", async () => {
     await api("/api/favorite", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: b.dataset.unfav }) });
     loadFavorites();
@@ -1306,6 +1464,15 @@ async function loadSettings() {
   $("#ntSmtpPass").placeholder = em.password ? "已保存（留空则不修改）" : "";
   $("#ntSmtpFrom").value = em.from || "";
   $("#ntSmtpTo").value = em.to || "";
+  // 链接推送（地址是密钥，接口只回显脱敏串）
+  $("#lwUrl").value = nt.link_webhook_url || "";
+  $("#lwUrl").placeholder = nt.has_link_webhook ? "已保存（脱敏显示，填新值可覆盖）" : "https://webhook.example.com/simple/xxxx";
+  $("#lwFormat").value = nt.link_webhook_format || "json";
+  $("#lwLimit").value = nt.link_webhook_limit || 300;
+  const ck = s.site_cookies || {};
+  $("#ckList").textContent = Object.keys(ck).length
+    ? "已配置域名：" + Object.keys(ck).join("、")
+    : "还没有配置站点 Cookie";
 }
 
 $("#saveNotify").addEventListener("click", async () => {
@@ -1333,6 +1500,56 @@ $("#testNotify").addEventListener("click", async () => {
     toast("测试消息已发送");
     loadInbox();
   } catch (err) { toast("发送失败：" + err.message, 4000); }
+});
+
+/* 链接推送 / 站点 Cookie */
+$("#saveLinkWebhook").addEventListener("click", async () => {
+  const patch = {
+    link_webhook_url: $("#lwUrl").value.trim(),
+    link_webhook_format: $("#lwFormat").value,
+    link_webhook_limit: Number($("#lwLimit").value) || 300,
+  };
+  try {
+    await api("/api/settings/notify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+    $("#lwHint").textContent = "已保存";
+    loadSettings();
+  } catch (err) { $("#lwHint").textContent = "保存失败：" + err.message; }
+});
+
+$("#testLinkWebhook").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/notify/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ channel: "link_webhook" }) });
+    $("#lwHint").textContent = "已发送 " + (r.sent || 0) + " 条，去接收端看看";
+  } catch (err) { $("#lwHint").textContent = "发送失败：" + err.message; }
+});
+
+$("#saveCookie").addEventListener("click", async () => {
+  const dom = $("#ckDomain").value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  const val = $("#ckValue").value.trim();
+  if (!dom || !val) { $("#ckHint").textContent = "域名和 Cookie 都要填"; return; }
+  try {
+    const cur = (await api("/api/settings")).site_cookies || {};
+    const patch = {};
+    Object.keys(cur).forEach((k) => { patch[k] = "__keep__"; });
+    patch[dom] = val;
+    await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ site_cookies: patch }) });
+    $("#ckValue").value = "";
+    $("#ckHint").textContent = "已保存";
+    loadSettings();
+  } catch (err) { $("#ckHint").textContent = "保存失败：" + err.message; }
+});
+
+$("#clearCookie").addEventListener("click", async () => {
+  const dom = $("#ckDomain").value.trim().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  if (!dom) { $("#ckHint").textContent = "先填要删除的域名"; return; }
+  try {
+    const cur = (await api("/api/settings")).site_cookies || {};
+    const patch = {};
+    Object.keys(cur).forEach((k) => { patch[k] = k === dom ? "" : "__keep__"; });
+    await api("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ site_cookies: patch }) });
+    $("#ckHint").textContent = "已删除 " + dom;
+    loadSettings();
+  } catch (err) { $("#ckHint").textContent = "删除失败：" + err.message; }
 });
 
 $("#saveSettings").addEventListener("click", async () => {

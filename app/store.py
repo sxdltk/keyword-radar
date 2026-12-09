@@ -26,7 +26,17 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE TABLE IF NOT EXISTS favorites (
     id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, url TEXT UNIQUE, title TEXT,
-    source TEXT, note TEXT, created_at REAL
+    source TEXT, note TEXT, created_at REAL, event_id TEXT
+);
+CREATE TABLE IF NOT EXISTS history_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT,
+    title TEXT,
+    url TEXT,
+    event_id TEXT,
+    source TEXT,
+    detail TEXT,
+    at REAL
 );
 CREATE TABLE IF NOT EXISTS page_cache (
     url_hash TEXT PRIMARY KEY, url TEXT, title TEXT, text TEXT, fetched_at REAL
@@ -122,6 +132,11 @@ def init_db() -> None:
                 if name not in cols:
                     c.execute(f"ALTER TABLE events ADD COLUMN {name} {ddl}")
                     c.commit()
+            # 收藏要挂在事件上：改了关键词重查后，收藏依然跟着这个事件
+            fcols = [r["name"] for r in c.execute("PRAGMA table_info(favorites)").fetchall()]
+            if "event_id" not in fcols:
+                c.execute("ALTER TABLE favorites ADD COLUMN event_id TEXT")
+                c.commit()
             # 回填历史事件的命中数
             for row in c.execute("SELECT id, report FROM events WHERE hit_count=0 AND report IS NOT NULL AND report != '{}'").fetchall():
                 try:
@@ -237,7 +252,13 @@ def delete_task(tid: str) -> None:
         c.commit()
 
 
-def toggle_favorite(url: str, title: str = "", source: str = "", note: str = "") -> dict:
+def toggle_favorite(url: str, title: str = "", source: str = "", note: str = "",
+                     event_id: str = "", task_id: str = "") -> dict:
+    """收藏一条链接。
+
+    event_id 记下这条收藏属于哪个事件：之后改关键词、重新调查，
+    收藏依然挂在这个事件上，不会因为新报告里没有这条链接就消失。
+    """
     with _lock:
         c = conn()
         row = c.execute("SELECT id FROM favorites WHERE url=?", (url,)).fetchone()
@@ -246,16 +267,54 @@ def toggle_favorite(url: str, title: str = "", source: str = "", note: str = "")
             c.commit()
             return {"favorited": False, "url": url}
         c.execute(
-            "INSERT INTO favorites(task_id,url,title,source,note,created_at) VALUES(?,?,?,?,?,?)",
-            ("", url, title, source, note, time.time()),
+            "INSERT INTO favorites(task_id,url,title,source,note,created_at,event_id) VALUES(?,?,?,?,?,?,?)",
+            (task_id or "", url, title, source, note, time.time(), event_id or ""),
         )
         c.commit()
-    return {"favorited": True, "url": url}
+    return {"favorited": True, "url": url, "event_id": event_id or ""}
 
 
 def list_favorites() -> list:
     with _lock:
-        rows = conn().execute("SELECT * FROM favorites ORDER BY created_at DESC LIMIT 200").fetchall()
+        c = conn()
+        rows = c.execute("SELECT * FROM favorites ORDER BY created_at DESC LIMIT 200").fetchall()
+        out = []
+        titles = {}
+        for r in rows:
+            d = dict(r)
+            eid = d.get("event_id") or ""
+            if eid and eid not in titles:
+                er = c.execute("SELECT title FROM events WHERE id=?", (eid,)).fetchone()
+                titles[eid] = (er["title"] if er else "") or ""
+            d["event_title"] = titles.get(eid, "") if eid else ""
+            d["event_exists"] = bool(eid and titles.get(eid))
+            out.append(d)
+    return out
+
+
+def add_history(kind: str, title: str = "", url: str = "", event_id: str = "",
+                source: str = "", detail: str = "") -> int:
+    """往历史里记一笔（读过的页面、事件变更、收藏……）。"""
+    with _lock:
+        c = conn()
+        cur = c.execute(
+            "INSERT INTO history_log(kind,title,url,event_id,source,detail,at) VALUES(?,?,?,?,?,?,?)",
+            (kind or "info", title or "", url or "", event_id or "", source or "", detail or "", time.time()),
+        )
+        c.commit()
+        return int(cur.lastrowid or 0)
+
+
+def list_history(limit: int = 300, event_id: str = "") -> list:
+    sql = "SELECT * FROM history_log"
+    args: list = []
+    if event_id:
+        sql += " WHERE event_id=?"
+        args.append(event_id)
+    sql += " ORDER BY at DESC LIMIT ?"
+    args.append(int(limit))
+    with _lock:
+        rows = conn().execute(sql, args).fetchall()
     return [dict(r) for r in rows]
 
 

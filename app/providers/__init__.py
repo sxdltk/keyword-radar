@@ -9,6 +9,12 @@ from app.providers.community import (  # noqa: F401
     JuejinProvider,
     StackOverflowProvider,
 )
+from app.providers.forums import (  # noqa: F401
+    ChinadslProvider,
+    PojieProvider,
+    RightProvider,
+    ZndsProvider,
+)
 from app.providers.github import GithubProvider  # noqa: F401
 from app.providers.packages import (  # noqa: F401
     DockerHubProvider,
@@ -29,6 +35,10 @@ ALL_PROVIDERS = [
     BilibiliProvider(),
     StackOverflowProvider(),
     HackerNewsProvider(),
+    RightProvider(),
+    PojieProvider(),
+    ChinadslProvider(),
+    ZndsProvider(),
     BingProvider(),
 ]
 

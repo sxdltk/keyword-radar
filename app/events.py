@@ -20,6 +20,7 @@ from app.store import (
     EVENT_STATUS_LABELS,
     add_event_image,
     add_event_log,
+    add_history,
     create_event,
     get_event,
     list_event_images,
@@ -440,6 +441,21 @@ def _investigate(eid: str, custom: str = "", batch_mode: bool = False) -> None:
         summary,
         kind="report",
     )
+    add_history("report", ev.get("title") or eid, event_id=eid,
+                detail="%d 条资料" % len(result.get("hits") or []))
+
+    # 链接推送：查到的每条链接单独发一份到配置的 webhook（后台发，不拖慢调查）
+    hits = result.get("hits") or []
+    if hits:
+        def _push_links():
+            try:
+                out = notify_mod.push_links(eid, ev.get("title") or "", hits)
+                if out.get("sent"):
+                    add_event_log(eid, "reported", "已推送 %d 条链接到 webhook" % out["sent"])
+            except Exception:
+                pass
+
+        threading.Thread(target=_push_links, daemon=True).start()
 
 
 def _run_job_research(ev: dict, custom: str, on_progress=None, workers=None) -> dict:
@@ -609,7 +625,57 @@ def resolve_event(eid: str, note: str = "", status: str = STATUS_RESOLVED) -> di
         (note or "事件已关闭")[:200],
         kind="closed",
     )
+    add_history("closed", ev.get("title") or eid, event_id=eid,
+                detail=("已结案" if status == STATUS_RESOLVED else "已忽略") + (("：" + note) if note else ""))
     return get_event(eid)
+
+
+def update_keywords(eid: str, words: list) -> dict:
+    """改事件的关键词（增删改）。
+
+    改完可以只保存，也可以再点"重新调查"重跑；
+    收藏是按链接记的，跟关键词无关，改完重查收藏依然挂在事件上。
+    """
+    ev = get_event(eid)
+    if not ev:
+        raise ValueError("事件不存在")
+    orig = {}
+    for k in (ev.get("keywords") or []):
+        w = (k.get("word") if isinstance(k, dict) else str(k)) or ""
+        if w:
+            orig[w.strip().lower()] = k
+    old_words = [(k.get("word") if isinstance(k, dict) else str(k)) for k in (ev.get("keywords") or [])]
+    out = []
+    for w in words or []:
+        word = (w.get("word") if isinstance(w, dict) else str(w)) or ""
+        word = str(word).strip()
+        if not word:
+            continue
+        if any(word.lower() == o.lower() for o in out):
+            continue
+        out.append(word)
+    kws = []
+    for w in out:
+        k = orig.get(w.lower())
+        kws.append(k if isinstance(k, dict) else {"word": w, "score": 0.8, "type": "term", "count": 0})
+    update_event(eid, keywords=kws)
+    add_event_log(
+        eid, "updated",
+        "关键词已修改：%s → %s" % ("、".join(old_words[:8]) or "（空）", "、".join(out[:8]) or "（空）"),
+    )
+    add_history("keywords", ev.get("title") or eid, event_id=eid, detail="、".join(out[:12]))
+    return get_event(eid)
+
+
+def delete_event(eid: str) -> None:
+    """删事件前先把历史留档，删掉之后"历史"里还查得到。"""
+    ev = get_event(eid)
+    if ev:
+        add_history("deleted", ev.get("title") or eid, event_id=eid,
+                    detail="%d 条资料" % (ev.get("hit_count") or 0))
+    from app.store import delete_event as _del
+
+    _del(eid)
 
 
 def rerun_event(eid: str) -> dict:
