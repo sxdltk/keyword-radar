@@ -11,7 +11,7 @@ set -u
 
 REPO="${1:-sxdltk/keyword-radar}"
 NEW="main"
-OLD="master"
+OLD=""   # 要清理的旧分支名，留空则自动找"除默认分支以外的另一个分支"
 FROM_DB=0
 DO_CLEAR=0
 if [ "${1:-}" = "--from-db" ]; then
@@ -52,10 +52,19 @@ code="$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "https://api.github.com/
   -d "{\"default_branch\":\"$NEW\"}")"
 echo "[branch] PATCH default_branch -> $code"
 
-echo "[branch] 删除旧分支 $OLD"
-code="$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "https://api.github.com/repos/$REPO/branches/$OLD" \
-  -H "Authorization: Bearer $T" -H "Accept: application/vnd.github+json")"
-echo "[branch] DELETE branches/$OLD -> $code"
+if [ -z "$OLD" ]; then
+  OLD="$(curl -s "https://api.github.com/repos/$REPO/branches?per_page=100" \
+    -H "Authorization: Bearer $T" -H "Accept: application/vnd.github+json" | \
+    python3 -c "import json,sys; d=json.load(sys.stdin); print(next((b['name'] for b in d if b['name']!='$NEW'),''))" 2>/dev/null || true)"
+fi
+if [ -n "$OLD" ]; then
+  echo "[branch] 删除旧分支 $OLD"
+  code="$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "https://api.github.com/repos/$REPO/branches/$OLD" \
+    -H "Authorization: Bearer $T" -H "Accept: application/vnd.github+json")"
+  echo "[branch] DELETE branches/$OLD -> $code"
+else
+  echo "[branch] 没有需要清理的旧分支"
+fi
 
 echo "[branch] 当前默认分支："
 curl -s "https://api.github.com/repos/$REPO" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('default_branch'))"
