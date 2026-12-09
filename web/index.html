@@ -66,9 +66,19 @@
             <option value="urgent">紧急</option>
           </select>
         </label>
-        <label class="mini-field">搜集渠道
-          <select id="evSources"><option value="">全部渠道</option></select>
-        </label>
+        <div class="mini-field">搜集渠道
+          <div class="msel" id="evSources">
+            <button type="button" class="msel-btn" id="evSourcesBtn"><span class="msel-label">全部渠道</span><span class="msel-caret">▾</span></button>
+            <div class="msel-panel hidden" id="evSourcesPanel">
+              <div class="msel-head">
+                <button type="button" class="btn ghost small" id="evSourcesAll">全选</button>
+                <button type="button" class="btn ghost small" id="evSourcesNone">全不选</button>
+                <span class="msel-count" id="evSourcesCount"></span>
+              </div>
+              <div class="msel-list" id="evSourcesList"></div>
+            </div>
+          </div>
+        </div>
         <label class="mini-field">补充要求
           <input id="evCustom" placeholder="site:github.com xxx 或 @github 源码">
         </label>

@@ -3,7 +3,7 @@
 /* ===================== 共享工具 ===================== */
 const S = { keywords: [], intents: [], sources: new Set(), sourceDefs: [], taskId: null,
   results: [], groups: {}, software: null, ocrText: "", inputText: "", mode: "image" };
-const EV = { list: [], overview: null, filter: "all", current: null, typeFilter: "all", clueType: "text", image: null, images: [], acc: {}, hitsExpanded: false };
+const EV = { list: [], overview: null, filter: "all", current: null, typeFilter: "all", clueType: "text", image: null, images: [], acc: {}, hitsExpanded: false, evSources: new Set(), evSrcFilter: new Set(), evTextFilter: "", evTimeFilter: "all" };
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -251,6 +251,92 @@ function bindSoftware(root) {
   }));
 }
 
+/* ===================== 调查资料筛选（渠道 / 关键词 / 时间） ===================== */
+const TIME_LABEL = { all: "全部时间", d1: "近一天", w1: "近一周", m1: "近一月", m3: "近三月", y1: "近一年" };
+const TIME_SPAN = { all: 0, d1: 1, w1: 7, m1: 30, m3: 90, y1: 365 };
+
+function parseHitTime(d) {
+  if (!d) return 0;
+  const s = String(d).trim();
+  if (/^\d{13}$/.test(s)) return Number(s) / 1000;
+  if (/^\d{10}$/.test(s)) return Number(s);
+  const t = Date.parse(s);
+  return isNaN(t) ? 0 : t / 1000;
+}
+
+function sourceLabel(id) {
+  const d = (S.sourceDefs || []).find((s) => s.id === id);
+  return d ? d.label : id;
+}
+
+function filterHits(hits) {
+  const q = (EV.evTextFilter || "").trim().toLowerCase();
+  const span = TIME_SPAN[EV.evTimeFilter] || 0;
+  const now = Date.now() / 1000;
+  return (hits || []).filter((h) => {
+    if (EV.evSrcFilter.size && !EV.evSrcFilter.has(h.source || "")) return false;
+    if (span) {
+      const ts = parseHitTime(h.date);
+      if (!ts || now - ts > span * 86400) return false;
+    }
+    if (q) {
+      const hay = [h.title, h.url, h.snippet, h.author, (h.matched || []).join(" ")]
+        .join(" ").toLowerCase();
+      if (hay.indexOf(q) < 0) return false;
+    }
+    return true;
+  });
+}
+
+function sourceFilterRow(hits) {
+  const counts = {};
+  (hits || []).forEach((h) => { const k = h.source || ""; counts[k] = (counts[k] || 0) + 1; });
+  const keys = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+  return '<span class="fchip' + (EV.evSrcFilter.size ? "" : " active") + '" data-sf="">全部渠道 ' + (hits || []).length + "</span>" +
+    keys.map((k) => '<span class="fchip' + (EV.evSrcFilter.has(k) ? " active" : "") + '" data-sf="' + esc(k) + '">' +
+      esc(sourceLabel(k) || k) + " " + counts[k] + "</span>").join("");
+}
+
+function timeFilterHtml() {
+  return Object.keys(TIME_LABEL).map((k) =>
+    '<option value="' + k + '"' + (EV.evTimeFilter === k ? " selected" : "") + ">" + TIME_LABEL[k] + "</option>").join("");
+}
+
+/* 只刷新资料列表，保留筛选栏（免得输入时整块重绘丢焦点） */
+function refreshHitsView() {
+  const box = $("#evDetail");
+  const ev = EV.current;
+  if (!box || !ev) return;
+  const hits = (ev.report || {}).hits || [];
+  const base = filterHits(hits);
+  const list = EV.typeFilter === "all" ? base : base.filter((h) => h.type === EV.typeFilter);
+  const cap = EV.hitsExpanded ? list.length : 24;
+  const shown = list.slice(0, cap);
+  const resBox = box.querySelector("#evResults");
+  if (resBox) {
+    resBox.innerHTML = shown.map((h, i) => hitCard(h, i)).join("");
+    bindHitCards(resBox, list);
+  }
+  const meta = box.querySelector('[data-acc="ev-hits"] .acc-meta');
+  if (meta) meta.textContent = list.length + " 条";
+  const hint = box.querySelector("#evFilterHint");
+  if (hint) hint.textContent = "命中 " + list.length + " / " + hits.length + " 条";
+  const more = box.querySelector('[data-acc="ev-hits"] .more-row');
+  if (list.length > cap) {
+    if (more) more.remove();
+    const row = document.createElement("div");
+    row.className = "more-row";
+    row.innerHTML = '<button type="button" class="btn ghost small" data-more-hits="1">展开全部 ' + list.length + " 条</button>";
+    row.querySelector("button").addEventListener("click", () => {
+      EV.hitsExpanded = true;
+      renderEventDetail(EV.current);
+    });
+    if (resBox) resBox.parentNode.appendChild(row);
+  } else if (more) {
+    more.remove();
+  }
+}
+
 function typeFilterRow(hits, groups, active) {
   const counts = {};
   hits.forEach((h) => { counts[h.type] = (counts[h.type] || 0) + 1; });
@@ -431,12 +517,11 @@ $("#createEventBtn").addEventListener("click", async () => {
   const hint = $("#createHint");
   btn.disabled = true; btn.textContent = "登记中…";
   try {
-    const srcSel = $("#evSources").value;
     const payload = {
       clue_type: EV.clueType,
       priority: $("#evPriority").value,
       custom: $("#evCustom").value || "",
-      sources: srcSel ? [srcSel] : [],
+      sources: Array.from(EV.evSources),   // 多选；空 = 全部渠道
     };
     let ev;
     let batch = null;
@@ -567,6 +652,9 @@ async function selectEvent(id) {
   const ev = await api("/api/events/" + id);
   EV.current = ev;
   EV.typeFilter = "all";
+  EV.evSrcFilter.clear();
+  EV.evTextFilter = "";
+  EV.evTimeFilter = "all";
   EV.hitsExpanded = false;
   renderEventDetail(ev);
   renderEventList();
@@ -671,11 +759,18 @@ function renderEventDetail(ev) {
       hits.slice(0, 12).map((h) => '<a href="' + esc(h.url) + '" target="_blank" rel="noopener">' + esc(h.title) + '</a><span class="rsrc">' + esc(h.source || "") + "</span>").join("") +
       "</div>", false);
   } else if (hits.length) {
-    const list = EV.typeFilter === "all" ? hits : (groups[EV.typeFilter] || []);
+    const base = filterHits(hits);
+    const list = EV.typeFilter === "all" ? base : base.filter((h) => h.type === EV.typeFilter);
     const cap = EV.hitsExpanded ? list.length : 24;
     const shown = list.slice(0, cap);
     html += accBlock("ev-hits", "调查资料", list.length + " 条",
+      '<div class="filter-row" id="evSrcRow">' + sourceFilterRow(hits) + "</div>" +
       '<div class="filter-row" id="evTypeRow">' + typeFilterRow(hits, groups, EV.typeFilter) + "</div>" +
+      '<div class="filter-bar">' +
+      '<input id="evTextFilter" placeholder="按标题 / 链接 / 关键词过滤资料" value="' + esc(EV.evTextFilter) + '">' +
+      '<select id="evTimeFilter">' + timeFilterHtml() + "</select>" +
+      '<button type="button" class="btn ghost small" id="evClearFilter">清除筛选</button>' +
+      '<span class="hint" id="evFilterHint">命中 ' + list.length + " / " + hits.length + " 条</span></div>" +
       '<div class="results" id="evResults">' + shown.map((h, i) => hitCard(h, i)).join("") + "</div>" +
       (list.length > cap ? '<div class="more-row"><button type="button" class="btn ghost small" data-more-hits="1">展开全部 ' + list.length + ' 条</button></div>' : ""),
       true);
@@ -738,10 +833,43 @@ function renderEventDetail(ev) {
   const swBox = box.querySelector(".software-block");
   if (swBox) bindSoftware(swBox);
   const resBox = box.querySelector("#evResults");
-  if (resBox) {
-    const list = EV.typeFilter === "all" ? hits : (groups[EV.typeFilter] || []);
-    bindHitCards(resBox, list);
+  const baseHits = filterHits(hits);
+  const hitList = EV.typeFilter === "all" ? baseHits : baseHits.filter((h) => h.type === EV.typeFilter);
+  if (resBox) bindHitCards(resBox, hitList);
+  /* 调查资料筛选：渠道多选 / 关键词 / 时间 */
+  const srcRow = box.querySelector("#evSrcRow");
+  if (srcRow) {
+    srcRow.querySelectorAll(".fchip").forEach((el) => el.addEventListener("click", () => {
+      const v = el.dataset.sf;
+      if (!v) EV.evSrcFilter.clear();
+      else if (EV.evSrcFilter.has(v)) EV.evSrcFilter.delete(v);
+      else EV.evSrcFilter.add(v);
+      srcRow.querySelectorAll(".fchip").forEach((x) => {
+        const id = x.dataset.sf;
+        x.classList.toggle("active", id ? EV.evSrcFilter.has(id) : EV.evSrcFilter.size === 0);
+      });
+      refreshHitsView();
+    }));
   }
+  const tfInput = box.querySelector("#evTextFilter");
+  if (tfInput) {
+    let timer = null;
+    tfInput.addEventListener("input", () => {
+      EV.evTextFilter = tfInput.value;
+      clearTimeout(timer);
+      timer = setTimeout(refreshHitsView, 180);
+    });
+  }
+  const tfSel = box.querySelector("#evTimeFilter");
+  if (tfSel) tfSel.addEventListener("change", () => { EV.evTimeFilter = tfSel.value; refreshHitsView(); });
+  const clrBtn = box.querySelector("#evClearFilter");
+  if (clrBtn) clrBtn.addEventListener("click", () => {
+    EV.evSrcFilter.clear();
+    EV.evTextFilter = "";
+    EV.evTimeFilter = "all";
+    EV.typeFilter = "all";
+    renderEventDetail(EV.current);
+  });
   const tfRow = box.querySelector("#evTypeRow");
   if (tfRow) {
     tfRow.querySelectorAll(".fchip").forEach((el) => el.addEventListener("click", () => {
@@ -904,15 +1032,73 @@ async function loadSources() {
   S.sourceDefs = data.sources || [];
   if (!S.sources.size) S.sourceDefs.forEach((s) => S.sources.add(s.id));
   renderSources();
-  const sel = $("#evSources");
-  sel.innerHTML = '<option value="">全部渠道</option>' + S.sourceDefs.map((s) =>
-    '<option value="' + s.id + '">' + esc(s.label) + "</option>").join("");
+  // 登记表单里的搜集渠道：默认全选（= 全部渠道）
+  if (!EV.evSources.size) S.sourceDefs.forEach((s) => EV.evSources.add(s.id));
+  renderEvSources();
 }
+
+/* 登记表单：搜集渠道多选（空 = 全部渠道） */
+function renderEvSources() {
+  const cats = {};
+  S.sourceDefs.forEach((s) => { (cats[s.category] = cats[s.category] || []).push(s); });
+  const box = $("#evSourcesList");
+  if (!box) return;
+  box.innerHTML = Object.keys(cats).map((cat) =>
+    '<div style="font-size:11px;color:#5f6a7e;margin:6px 0 2px">' + esc(SRC_CAT_NAMES[cat] || cat) + "</div>" +
+    cats[cat].map((s) =>
+      '<label class="msel-item"><input type="checkbox" value="' + s.id + '"' +
+      (EV.evSources.has(s.id) ? " checked" : "") + ">" + esc(s.label) +
+      '<span class="cat">' + esc(SRC_CAT_NAMES[cat] || cat) + "</span></label>").join("")).join("");
+  $$("#evSourcesList input").forEach((cb) => cb.addEventListener("change", () => {
+    if (cb.checked) EV.evSources.add(cb.value); else EV.evSources.delete(cb.value);
+    renderEvSourcesLabel();
+  }));
+  renderEvSourcesLabel();
+}
+
+function renderEvSourcesLabel() {
+  const btn = $("#evSourcesBtn");
+  if (!btn) return;
+  const n = EV.evSources.size, total = S.sourceDefs.length;
+  const label = n === 0 ? "全部渠道（一个没勾 = 全部）"
+    : n >= total ? "全部渠道（" + total + " 个）"
+    : "已选 " + n + " / " + total + " 个渠道";
+  const el = btn.querySelector(".msel-label");
+  if (el) el.textContent = label;
+  const cnt = $("#evSourcesCount");
+  if (cnt) cnt.textContent = n + " / " + total;
+}
+
+/* 下拉展开/收起 + 全选全不选 */
+(function bindEvSources() {
+  const btn = $("#evSourcesBtn");
+  if (!btn) return;
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    $("#evSourcesPanel").classList.toggle("hidden");
+  });
+  $("#evSourcesAll").addEventListener("click", (e) => {
+    e.stopPropagation();
+    EV.evSources = new Set(S.sourceDefs.map((s) => s.id));
+    renderEvSources();
+  });
+  $("#evSourcesNone").addEventListener("click", (e) => {
+    e.stopPropagation();
+    EV.evSources.clear();
+    renderEvSources();
+  });
+  document.addEventListener("click", (e) => {
+    const wrap = $("#evSources");
+    if (wrap && !wrap.contains(e.target)) $("#evSourcesPanel").classList.add("hidden");
+  });
+})();
+
+const SRC_CAT_NAMES = { code: "源码", package: "软件包", model: "模型", community: "中文社区", video: "视频", qa: "问答", web: "网页" };
 
 function renderSources() {
   const cats = {};
   S.sourceDefs.forEach((s) => { (cats[s.category] = cats[s.category] || []).push(s); });
-  const names = { code: "源码", package: "软件包", model: "模型", community: "中文社区", video: "视频", qa: "问答", web: "网页" };
+  const names = SRC_CAT_NAMES;
   $("#sourceList").innerHTML = Object.keys(cats).map((cat) =>
     '<div style="grid-column:1/-1;font-size:11px;color:#5f6a7e;margin-top:6px">' + esc(names[cat] || cat) + "</div>" +
     cats[cat].map((s) =>

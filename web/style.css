@@ -82,6 +82,10 @@ text-decoration:none;display:inline-block;transition:.15s}
 .filter-row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
 .fchip{background:#10141c;border:1px solid var(--line);border-radius:999px;padding:4px 13px;font-size:12.5px;cursor:pointer;color:var(--muted)}
 .fchip.active{background:#223047;color:var(--text);border-color:#39506f}
+.filter-bar{display:flex;gap:8px;align-items:center;margin:0 0 12px;flex-wrap:wrap}
+.filter-bar input{flex:1;min-width:170px}
+.filter-bar select{width:auto;min-width:104px}
+.filter-bar .hint{margin-left:auto}
 .results{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px}
 .item{background:#111620;border:1px solid var(--line);border-radius:12px;padding:13px 15px;display:flex;flex-direction:column;gap:7px}
 .item:hover{border-color:#33405a}
@@ -140,6 +144,24 @@ text-decoration:none;display:inline-block;transition:.15s}
 select{background:#0e1219;border:1px solid var(--line);border-radius:10px;color:var(--text);padding:9px 11px;font-size:13px;outline:none}
 select[multiple]{padding:6px}
 
+
+/* 搜集渠道多选下拉 */
+.msel{position:relative}
+.msel-btn{width:100%;text-align:left;background:#0e1219;border:1px solid var(--line);border-radius:10px;
+  color:var(--text);padding:9px 11px;font-size:13px;cursor:pointer;display:flex;align-items:center;gap:8px}
+.msel-btn:hover{border-color:#3c6ea5}
+.msel-btn .msel-label{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.msel-btn .msel-caret{color:var(--muted);font-size:11px}
+.msel-panel{position:absolute;z-index:40;top:calc(100% + 6px);left:0;min-width:240px;max-width:340px;
+  background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;
+  box-shadow:0 12px 32px rgba(0,0,0,.45)}
+.msel-head{display:flex;align-items:center;gap:8px;padding-bottom:8px;margin-bottom:8px;border-bottom:1px dashed var(--line)}
+.msel-count{margin-left:auto;font-size:11px;color:var(--muted)}
+.msel-list{max-height:260px;overflow:auto;display:flex;flex-direction:column;gap:2px}
+.msel-item{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;cursor:pointer;font-size:12.5px}
+.msel-item:hover{background:#1b2230}
+.msel-item input{accent-color:var(--accent)}
+.msel-item .cat{margin-left:auto;font-size:10px;color:#5f6a7e;flex-shrink:0}
 .ev-list{display:flex;flex-direction:column;gap:8px;max-height:620px;overflow:auto}
 .ev-item{background:#10141c;border:1px solid var(--line);border-radius:11px;padding:10px 13px;cursor:pointer;display:flex;gap:10px;align-items:flex-start}
 .ev-item:hover{border-color:#3a465e}
