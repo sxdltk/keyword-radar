@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import smtplib
 import time
 from email.message import EmailMessage
@@ -19,10 +20,11 @@ def channels() -> dict:
         "webhook_url": "",
         "webhook_template": "",
         "email": {},
-        # 链接推送：调查查到的每条链接单独发一份到这个地址
+        # 链接推送：默认只推"最能用的那一条"，别把一百多条原始命中全推过去
         "link_webhook_url": "",
         "link_webhook_format": "json",     # json | text
-        "link_webhook_limit": 300,
+        "link_webhook_mode": "best",       # best（只推最好的一条）| resource（只推资源链接）| all（全部）
+        "link_webhook_limit": 5,
     }
     base.update(conf if isinstance(conf, dict) else {})
     base.setdefault("email", {})
@@ -77,11 +79,78 @@ def _send_webhook(conf: dict, event_id: str, title: str, body: str, kind: str) -
         http_post(url, json_body=payload, timeout=12, retries=0)
 
 
-def push_links(event_id: str, event_title: str, hits: list) -> dict:
-    """把调查到的链接逐条推到"链接推送"地址。
+RESOURCE_URL_MARKERS = (
+    "pan.baidu.com", "aliyundrive.com", "alipans.com", "pan.quark.cn", "115.com",
+    "lanzou", "123pan.com", "weiyun.com", "ksyun.com", "magnet:", ".torrent",
+    "ed2k://",
+)
 
-    收到链接的人可以直接拿去用，和事件通知是两条独立的通道：
-    事件通知只在调查完成时发一次，链接推送是每条链接一发。
+
+def is_resource_hit(hit: dict) -> bool:
+    """这条命中是不是"能看 / 能下"的资源链接？"""
+    if not isinstance(hit, dict):
+        return False
+    if hit.get("type") == "resource":
+        return True
+    if (hit.get("meta") or {}).get("resource"):
+        return True
+    url = str(hit.get("url") or "").lower()
+    return any(m in url for m in RESOURCE_URL_MARKERS)
+
+
+# 搜索结果页 / 频道首页这类"能打开但没用"的地址，推的时候要往后排
+USELESS_URL_RE = re.compile(r"[?&](q|s|wd|keyword|query|key)=|/search\?|/search/|/s\?", re.I)
+
+
+def link_quality(hit: dict) -> float:
+    """这条链接有多"能直接用"：资源页 > 普通内容页 > 搜索页 / 首页。"""
+    if not isinstance(hit, dict):
+        return -99.0
+    url = str(hit.get("url") or "")
+    sc = float(hit.get("score") or 0)
+    if USELESS_URL_RE.search(url):
+        sc -= 6.0
+    if is_resource_hit(hit):
+        sc += 4.0
+    if len([p for p in url.split("/") if p]) < 3:
+        sc -= 1.5                      # 光秃秃的首页
+    return sc
+
+
+def pick_links(hits: list, mode: str = "best", limit: int = 5) -> list:
+    """按模式挑要推送的链接。
+
+    best    —— 只推最好的一条（默认）：能直接用的那条（资源内容页优先）
+    resource—— 只推资源链接，最多 limit 条
+    all     —— 原始命中全推，最多 limit 条
+    """
+    hits = [h for h in (hits or []) if isinstance(h, dict) and str(h.get("url") or "").strip()]
+    mode = str(mode or "best").lower()
+    if mode == "all":
+        chosen = hits
+    else:
+        res = [h for h in hits if is_resource_hit(h)]
+        if mode == "resource":
+            chosen = sorted(res, key=link_quality, reverse=True)
+        else:
+            pool = res or hits
+            chosen = [max(pool, key=link_quality)] if pool else []
+    out, seen = [], set()
+    for h in chosen:
+        u = str(h.get("url") or "").strip()
+        if not u or u in seen:
+            continue
+        seen.add(u)
+        out.append(h)
+    return out[: max(1, int(limit or 1))]
+
+
+def push_links(event_id: str, event_title: str, hits: list) -> dict:
+    """把查到的链接推到"链接推送"地址。
+
+    默认只推最好的一条（能直接用的那个地址），别把一百多条原始命中全推过去；
+    需要全量时把设置里的模式改成"全部"。
+    收到链接的人可以直接拿去用，和事件通知是两条独立的通道。
     """
     conf = channels()
     url = str(conf.get("link_webhook_url") or "").strip()
@@ -91,12 +160,13 @@ def push_links(event_id: str, event_title: str, hits: list) -> dict:
 
     fmt = str(conf.get("link_webhook_format") or "json").lower()
     try:
-        limit = int(conf.get("link_webhook_limit") or 300)
+        limit = int(conf.get("link_webhook_limit") or 5)
     except Exception:
-        limit = 300
+        limit = 5
+    mode = str(conf.get("link_webhook_mode") or "best").lower()
     sent = 0
     failed = 0
-    for h in (hits or [])[:max(1, limit)]:
+    for h in pick_links(hits, mode=mode, limit=limit):
         link = str(h.get("url") or "").strip()
         if not link:
             continue

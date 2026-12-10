@@ -229,16 +229,23 @@
     </div>
     <div class="card">
       <div class="card-head"><h2>链接推送</h2></div>
-      <p class="muted">调查每查到一条链接，就单独往这个地址发一份（一条链接一次请求），方便你直接收链接自己用。跟上面的"事件通知"是两条独立通道，互不影响。</p>
+      <p class="muted">调查查到的链接往这个地址发，默认<b>只推最好、能直接用的那一条</b>（不会把一百多条原始命中全推过来）。跟上面的"事件通知"是两条独立通道，互不影响。</p>
       <div class="form-grid">
         <label class="field"><span>链接推送地址</span><input id="lwUrl" placeholder="https://webhook.example.com/simple/xxxx"></label>
+        <label class="field"><span>推送范围</span>
+          <select id="lwMode">
+            <option value="best">只推最好的一条（推荐）</option>
+            <option value="resource">只推资源链接（网盘 / 磁力 / 在线观看）</option>
+            <option value="all">全部命中都推</option>
+          </select>
+        </label>
         <label class="field"><span>载荷格式</span>
           <select id="lwFormat">
             <option value="json">JSON（含标题 / 来源 / 摘要）</option>
             <option value="text">纯文本（只有链接）</option>
           </select>
         </label>
-        <label class="field"><span>单次最多推送条数</span><input id="lwLimit" type="number" min="10" max="2000"></label>
+        <label class="field"><span>单次最多推送条数</span><input id="lwLimit" type="number" min="1" max="2000"></label>
       </div>
       <div class="actions">
         <button class="btn primary" id="saveLinkWebhook">保存链接推送</button>

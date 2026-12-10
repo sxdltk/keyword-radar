@@ -1491,7 +1491,8 @@ async function loadSettings() {
   $("#lwUrl").value = nt.link_webhook_url || "";
   $("#lwUrl").placeholder = nt.has_link_webhook ? "已保存（脱敏显示，填新值可覆盖）" : "https://webhook.example.com/simple/xxxx";
   $("#lwFormat").value = nt.link_webhook_format || "json";
-  $("#lwLimit").value = nt.link_webhook_limit || 300;
+  $("#lwMode").value = nt.link_webhook_mode || "best";
+  $("#lwLimit").value = nt.link_webhook_limit || 5;
   const ck = s.site_cookies || {};
   $("#ckList").textContent = Object.keys(ck).length
     ? "已配置域名：" + Object.keys(ck).join("、")
@@ -1530,7 +1531,8 @@ $("#saveLinkWebhook").addEventListener("click", async () => {
   const patch = {
     link_webhook_url: $("#lwUrl").value.trim(),
     link_webhook_format: $("#lwFormat").value,
-    link_webhook_limit: Number($("#lwLimit").value) || 300,
+    link_webhook_mode: $("#lwMode").value,
+    link_webhook_limit: Number($("#lwLimit").value) || 5,
   };
   try {
     await api("/api/settings/notify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
