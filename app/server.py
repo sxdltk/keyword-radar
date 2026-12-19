@@ -172,10 +172,13 @@ def analyze_image_bytes(data: bytes, mime: str = "image/png", extra_text: str = 
     settings = get_settings()
     lang = settings.get("ocr_lang") or "chi_sim+eng"
     limit = int(settings.get("max_keywords") or 12)
-    ocr = ocr_mod.ocr_image(data, lang)
+    ocr = ocr_mod.ocr_image_cached(data, lang)
     text = (extra_text or "") + "\n" + (ocr.get("text") or "")
-    kws = kw_mod.extract_keywords(text, topn=limit, noisy=True)
+    # 推荐词用"主要内容"口径：@账号 / 《片名》 / 集数标题，不是画面上所有字
+    content, kws = events_mod.extract_main_keywords(text, "image", limit)
     intents = kw_mod.detect_intents(text)
+    if content.get("intent"):
+        intents = list(dict.fromkeys(list(intents) + [content["intent"]]))
     summary = ""
     entities = []
     engine = "local-ocr"
@@ -502,6 +505,16 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings/notify":
                 self._json(_mask_notify(notify_mod.channels()))
                 return
+            if path == "/api/keywords/suggestions":
+                try:
+                    n = int((query.get("limit") or ["60"])[0] or 60)
+                except Exception:
+                    n = 60
+                from app.store import keyword_suggestions
+
+                self._json({"suggestions": keyword_suggestions(n)})
+                return
+
             if path == "/api/summary":
                 url = (query.get("url") or [""])[0].strip()
                 if not url.startswith("http"):
@@ -661,6 +674,14 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     sources = []
                 try:
+                    tags = json.loads(bfield("tags", "{}") or "{}")
+                except Exception:
+                    tags = {}
+                try:
+                    group_tags = json.loads(bfield("group_tags", "[]") or "[]")
+                except Exception:
+                    group_tags = []
+                try:
                     result = events_mod.create_batch(
                         images=images,
                         texts=texts,
@@ -668,6 +689,8 @@ class Handler(BaseHTTPRequestHandler):
                         priority=bfield("priority", "normal") or "normal",
                         custom=bfield("custom", ""),
                         title=bfield("title", ""),
+                        tags=tags,
+                        group_tags=group_tags,
                     )
                 except Exception as exc:
                     traceback.print_exc()
@@ -692,6 +715,10 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception:
                         sources = []
                     try:
+                        tags = json.loads(field("tags", "[]") or "[]")
+                    except Exception:
+                        tags = []
+                    try:
                         ev = events_mod.create_from_clue(
                             clue_type=field("clue_type", "image") or "image",
                             clue=field("clue", ""),
@@ -700,6 +727,7 @@ class Handler(BaseHTTPRequestHandler):
                             priority=field("priority", "normal") or "normal",
                             title=field("title", ""),
                             custom=field("custom", ""),
+                            tags=tags,
                         )
                     except Exception as exc:
                         self._json({"error": str(exc)}, 400)

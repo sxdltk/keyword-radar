@@ -292,6 +292,27 @@ select[multiple]{padding:6px}
 .thumb{position:relative;background:#0e1219;border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .thumb img{width:100%;height:92px;object-fit:cover;object-position:top left;display:block;background:#080b10}
 .thumb-n{font-size:10.5px;color:var(--muted);padding:4px 7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* ================= 关键词预处理面板 ================= */
+.prep{margin-top:14px;border:1px solid var(--line);border-radius:12px;background:#10141c;padding:12px}
+.prep-head{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end}
+.prep-head .mini-field{min-width:180px}
+.prep-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-bottom:2px}
+.prep-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;min-height:26px}
+.prep-lbl{font-size:11.5px;color:var(--muted);flex:0 0 auto}
+.prep-list{margin-top:10px;display:flex;flex-direction:column;gap:8px;max-height:420px;overflow:auto}
+.prep-item{display:flex;gap:11px;padding:9px;border:1px solid #1e2532;border-radius:10px;background:#0d1118}
+.prep-pick{display:flex;align-items:center;gap:8px;flex:0 0 auto;cursor:pointer}
+.prep-pick input{width:15px;height:15px;accent-color:#4aa3ff}
+.prep-pick img{width:46px;height:46px;object-fit:cover;object-position:top left;border-radius:7px;border:1px solid var(--line);background:#080b10}
+.prep-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
+.prep-n{font-size:12px;color:#cfd6e4}
+.prep-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-height:24px}
+.chip.rec{background:#151b26;border-style:dashed;color:#8b93a7;cursor:pointer}
+.chip.rec:hover{border-color:#3d5a8f;color:#9fd0ff}
+.chip.user{background:#1d3557;border-color:#2c5a8f;color:#9fd0ff;font-weight:600}
+.prep-input{flex:1;min-width:150px;max-width:320px;padding:4px 9px;font-size:12px;border-radius:999px;background:#0e1219;border:1px solid var(--line);color:var(--text);outline:none}
+.prep-input:focus{border-color:#3d5a8f}
+
 .thumb-x{position:absolute;top:4px;right:4px;background:rgba(10,13,20,.8);border:1px solid var(--line);
 color:var(--muted);border-radius:6px;width:20px;height:20px;line-height:1;cursor:pointer;font-size:13px;padding:0}
 .thumb-x:hover{color:var(--danger);border-color:var(--danger)}

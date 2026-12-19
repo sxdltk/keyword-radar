@@ -96,6 +96,9 @@ CREATE TABLE IF NOT EXISTS event_log (
     kind TEXT,
     message TEXT
 );
+CREATE TABLE IF NOT EXISTS ocr_cache (
+    hash TEXT PRIMARY KEY, text TEXT, created_at REAL
+);
 """
 
 
@@ -116,6 +119,57 @@ def conn() -> sqlite3.Connection:
                 pass
             _conn = c
         return _conn
+
+
+def keyword_suggestions(limit: int = 60) -> list:
+    """历史上用过的关键词（按出现次数排序）——上传图片时拿它做推荐，不用再预识别一遍。"""
+    counter: dict = {}
+    try:
+        with _lock:
+            rows = conn().execute(
+                "SELECT keywords FROM events ORDER BY created_at DESC LIMIT 300"
+            ).fetchall()
+    except Exception:
+        return []
+    for r in rows:
+        try:
+            kws = json.loads(r["keywords"] or "[]")
+        except Exception:
+            continue
+        for k in kws:
+            w = (k.get("word") if isinstance(k, dict) else str(k) or "").strip()
+            if len(w) < 2 or len(w) > 16:
+                continue
+            counter[w] = counter.get(w, 0) + 1
+    out = sorted(counter.items(), key=lambda x: (-x[1], x[0]))
+    return [{"word": w, "count": c} for w, c in out[: max(1, int(limit or 60))]]
+
+
+def get_ocr_cache(h: str) -> str:
+    """按图片哈希取上次的 OCR 文本（推荐一次、提交一次，别重复 OCR）。"""
+    if not h:
+        return ""
+    try:
+        with _lock:
+            row = conn().execute("SELECT text FROM ocr_cache WHERE hash=?", (h,)).fetchone()
+        return (row["text"] if row else "") or ""
+    except Exception:
+        return ""
+
+
+def set_ocr_cache(h: str, text: str) -> None:
+    if not h:
+        return
+    try:
+        with _lock:
+            c = conn()
+            c.execute(
+                "INSERT OR REPLACE INTO ocr_cache (hash, text, created_at) VALUES (?,?,?)",
+                (h, text or "", time.time()),
+            )
+            c.commit()
+    except Exception:
+        pass
 
 
 def init_db() -> None:

@@ -3,7 +3,7 @@
 /* ===================== 共享工具 ===================== */
 const S = { keywords: [], intents: [], sources: new Set(), sourceDefs: [], taskId: null,
   results: [], groups: {}, software: null, ocrText: "", inputText: "", mode: "image" };
-const EV = { list: [], overview: null, filter: "all", current: null, typeFilter: "all", clueType: "text", image: null, images: [], acc: {}, hitsExpanded: false, evSources: new Set(), evSrcFilter: new Set(), evTextFilter: "", evTimeFilter: "all", kwEdit: false, kwDraft: [] };
+const EV = { list: [], overview: null, filter: "all", current: null, typeFilter: "all", clueType: "text", image: null, images: [], acc: {}, hitsExpanded: false, evSources: new Set(), evSrcFilter: new Set(), evTextFilter: "", evTimeFilter: "all", kwEdit: false, kwDraft: [], groupTags: [], batchTitle: "", groupDraft: "", selDraft: "", suggestions: [] };
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -525,12 +525,154 @@ document.addEventListener("paste", (e) => {
   }
 });
 
+/* ============ 关键词预处理：历史关键词推荐 + 自己指定 ============ */
+function tagChipHtml(w, kind, idx) {
+  const cls = kind === "rec" ? "chip rec" : "chip user";
+  const x = kind === "rec" ? "" : '<span class="x" data-tag-del="' + idx + '" data-w="' + esc(w) + '">✕</span>';
+  return '<span class="' + cls + '" data-tag="' + kind + '" data-i="' + idx + '" data-w="' + esc(w) + '">' + esc(w) + x + "</span>";
+}
+
+function renderEventPrep() {
+  const box = $("#eventPrep");
+  if (!box) return;
+  if (!EV.images.length) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+  box.classList.remove("hidden");
+  const groupHtml = (EV.groupTags || []).map((w) =>
+    '<span class="chip user">' + esc(w) + '<span class="x" data-gdel="' + esc(w) + '">✕</span></span>').join("");
+  const suggHtml = (EV.suggestions || []).slice(0, 24).map((w) =>
+    '<span class="chip sugg" data-sugg="' + esc(w) + '">' + esc(w) + "</span>").join("");
+  box.innerHTML =
+    '<div class="prep-head">' +
+      '<label class="mini-field">本次标题<input id="evBatchTitle" value="' + esc(EV.batchTitle || "") + '" placeholder="自己起个标题（可选）"></label>' +
+      '<label class="mini-field">整组关键词<input id="evGroupTags" value="' + esc(EV.groupDraft || "") + '" placeholder="例如：电影（回车加到所有图）"></label>' +
+      '<label class="mini-field">加到勾选的图<input id="evSelTags" value="' + esc(EV.selDraft || "") + '" placeholder="例如：电影"></label>' +
+      '<div class="prep-actions">' +
+        '<button class="btn ghost small" id="evApplySelBtn">加到勾选的图</button>' +
+        '<span class="hint" id="evPrepHint">点历史关键词可直接指定给勾选的图</span>' +
+      "</div>" +
+    "</div>" +
+    (suggHtml ? '<div class="prep-sugg"><span class="prep-lbl">历史关键词</span>' + suggHtml + "</div>" : "") +
+    '<div class="prep-group">' + (groupHtml ? '<span class="prep-lbl">整组指定</span>' + groupHtml : "") + "</div>" +
+    '<div class="prep-list">' + EV.images.map((im, i) => {
+      const own = im.tags || [];
+      return '<div class="prep-item">' +
+        '<label class="prep-pick"><input type="checkbox" data-sel="' + i + '"' + (im.sel !== false ? " checked" : "") + '><img src="' + im.url + '"></label>' +
+        '<div class="prep-body">' +
+          '<div class="prep-n">' + (i + 1) + ". " + esc(String(im.name).slice(0, 22)) + "</div>" +
+          '<div class="prep-line"><span class="prep-lbl">指定</span>' +
+            (own.length ? own.map((w) => tagChipHtml(w, "own", i)).join("") : '<span class="muted">还没指定</span>') +
+            '<input class="prep-input" data-taginput="' + i + '" placeholder="输入关键词回车添加">' +
+          "</div>" +
+        "</div></div>";
+    }).join("") + "</div>";
+  bindEventPrep();
+}
+
+async function loadKeywordSuggestions() {
+  try {
+    const d = await api("/api/keywords/suggestions?limit=60");
+    EV.suggestions = (d.suggestions || []).map((s) => s.word).filter(Boolean);
+  } catch (err) {
+    EV.suggestions = [];
+  }
+  renderEventPrep();
+}
+
+function applyWordsToImages(words, onlySelected) {
+  const list = (words || []).filter(Boolean);
+  if (!list.length) return 0;
+  let n = 0;
+  EV.images.forEach((im) => {
+    if (onlySelected && im.sel === false) return;
+    im.tags = im.tags || [];
+    list.forEach((w) => {
+      if (!im.tags.some((x) => x.toLowerCase() === String(w).toLowerCase())) { im.tags.push(w); n++; }
+    });
+  });
+  return n;
+}
+
+function addImageTag(i, w) {
+  const im = EV.images[i];
+  if (!im || !w) return;
+  im.tags = im.tags || [];
+  if (!im.tags.some((x) => x.toLowerCase() === String(w).toLowerCase())) im.tags.push(w);
+  renderEventPrep();
+}
+
+function removeImageTag(i, w) {
+  const im = EV.images[i];
+  if (!im) return;
+  im.tags = (im.tags || []).filter((x) => x.toLowerCase() !== String(w).toLowerCase());
+  renderEventPrep();
+}
+
+function applyTagsToSelected() {
+  const raw = (($("#evSelTags") && $("#evSelTags").value) || "").trim();
+  if (!raw) { toast("先在「加到勾选的图」里输入关键词"); return; }
+  const words = raw.split(/[\s,，、;；]+/).filter(Boolean);
+  const n = applyWordsToImages(words, true);
+  EV.selDraft = "";
+  if (!n) { toast("没有勾选的图"); return; }
+  toast("已把 " + words.join("、") + " 指定给勾选的图");
+  renderEventPrep();
+}
+
+function bindEventPrep() {
+  const box = $("#eventPrep");
+  if (!box) return;
+  box.querySelectorAll("[data-sel]").forEach((el) => el.addEventListener("change", () => {
+    const im = EV.images[Number(el.dataset.sel)];
+    if (im) im.sel = el.checked;
+  }));
+  box.querySelectorAll("[data-sugg]").forEach((el) => el.addEventListener("click", () => {
+    const w = el.dataset.sugg;
+    const anySelected = EV.images.some((im) => im.sel !== false);
+    const n = applyWordsToImages([w], anySelected);
+    if (!n) { toast("没有勾选的图"); return; }
+    toast("已把「" + w + "」指定给" + (anySelected ? "勾选的图" : "所有图"));
+    renderEventPrep();
+  }));
+  box.querySelectorAll("[data-tag-del]").forEach((el) => el.addEventListener("click", (e) => {
+    e.stopPropagation();
+    removeImageTag(Number(el.dataset.tagDel), el.dataset.w);
+  }));
+  box.querySelectorAll("[data-taginput]").forEach((el) => el.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const w = el.value.trim();
+    if (!w) return;
+    addImageTag(Number(el.dataset.taginput), w);
+    el.value = "";
+  }));
+  const ap = $("#evApplySelBtn");
+  if (ap) ap.addEventListener("click", applyTagsToSelected);
+  const gi = $("#evGroupTags");
+  if (gi) {
+    gi.addEventListener("input", () => { EV.groupDraft = gi.value; });
+    gi.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      const w = gi.value.trim();
+      if (!w) return;
+      EV.groupTags = EV.groupTags || [];
+      if (!EV.groupTags.includes(w)) EV.groupTags.push(w);
+      EV.groupDraft = "";
+      renderEventPrep();
+    });
+  }
+  const si = $("#evSelTags");
+  if (si) si.addEventListener("input", () => { EV.selDraft = si.value; });
+  const bt = $("#evBatchTitle");
+  if (bt) bt.addEventListener("input", () => { EV.batchTitle = bt.value; });
+}
+
 /* 多张截图：一次上传，平台自动按主题分组 */
 function addEventFiles(files) {
   const list = Array.from(files || []).filter((f) => f && f.type && f.type.indexOf("image") === 0);
   if (!list.length) { toast("请提供图片文件"); return; }
   list.forEach((file) => {
-    EV.images.push({ file: file, name: file.name || "截图", size: file.size || 0, url: URL.createObjectURL(file) });
+    EV.images.push({ file: file, name: file.name || "截图", size: file.size || 0, url: URL.createObjectURL(file), rec: [], tags: [], sel: true, busy: false });
   });
   renderEventThumbs();
   toast("已加入 " + list.length + " 张截图");
@@ -565,8 +707,10 @@ function renderEventThumbs() {
   if (clr) clr.addEventListener("click", () => {
     EV.images.forEach((im) => { try { URL.revokeObjectURL(im.url); } catch (e) {} });
     EV.images = [];
+    EV.groupTags = [];
     renderEventThumbs();
   });
+  renderEventPrep();
 }
 
 $("#createEventBtn").addEventListener("click", async () => {
@@ -590,12 +734,30 @@ $("#createEventBtn").addEventListener("click", async () => {
       fd.append("priority", payload.priority);
       fd.append("custom", payload.custom);
       fd.append("sources", JSON.stringify(payload.sources));
+      // 用户指定的关键词：单图给这张，整组给全部
+      const tagsMap = {};
+      EV.images.forEach((im, i) => {
+        if ((im.tags || []).length) tagsMap[String(i)] = im.tags;
+      });
+      const bt = (EV.batchTitle || "").trim();
+      if (bt) fd.append("title", bt);
       if (EV.images.length > 1) {
+        if (Object.keys(tagsMap).length) fd.append("tags", JSON.stringify(tagsMap));
+        if ((EV.groupTags || []).length) fd.append("group_tags", JSON.stringify(EV.groupTags));
         batch = await api("/api/events/batch", { method: "POST", body: fd });
         ev = (batch.events || [])[0];
       } else {
+        const one = ((EV.images[0] && EV.images[0].tags) || []).slice();
+        (EV.groupTags || []).forEach((w) => {
+          if (!one.some((x) => x.toLowerCase() === String(w).toLowerCase())) one.push(w);
+        });
+        if (one.length) fd.append("tags", JSON.stringify(one));
         ev = await api("/api/events", { method: "POST", body: fd });
       }
+      EV.batchTitle = "";
+      EV.groupTags = [];
+      EV.groupDraft = "";
+      EV.selDraft = "";
     } else {
       payload.clue = EV.clueType === "url" ? ($("#clueUrl").value || "").trim() : ($("#clueText").value || "").trim();
       if (!payload.clue) { toast(EV.clueType === "url" ? "填一个链接" : "写点线索内容"); return; }
@@ -642,6 +804,7 @@ $("#createEventBtn").addEventListener("click", async () => {
     $("#clueText").value = ""; $("#clueUrl").value = "";
     await loadEvents();
     await selectEvent(ev.id);
+    loadKeywordSuggestions();
   } catch (err) {
     toast("登记失败：" + err.message, 4000);
   } finally {
@@ -1614,6 +1777,7 @@ async function refreshStatus() {
     await loadSources();
     await refreshStatus();
     await loadEvents();
+    await loadKeywordSuggestions();
     pollNotifications();
     setInterval(pollNotifications, 8000);
   } catch (err) {

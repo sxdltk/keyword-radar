@@ -368,11 +368,14 @@ def _merge_keywords(members: list, limit: int = 14) -> list:
             if cur is None:
                 best[word] = {"word": word, "score": score,
                               "type": (k.get("type") if isinstance(k, dict) else None) or "term",
-                              "count": (k.get("count") if isinstance(k, dict) else 0)}
+                              "count": (k.get("count") if isinstance(k, dict) else 0),
+                              "role": (k.get("role") if isinstance(k, dict) else "") or ""}
             else:
                 cur["score"] = max(cur["score"], score)
                 if isinstance(k, dict) and k.get("type") and cur.get("type") == "term":
                     cur["type"] = k["type"]
+                if isinstance(k, dict) and k.get("role") and not cur.get("role"):
+                    cur["role"] = k["role"]
     out = sorted(best.values(), key=lambda x: -float(x["score"]))
     return out[:limit]
 
@@ -481,8 +484,11 @@ def group(items: list) -> dict:
             dk = day_key(h)
             if dk and not day:
                 day = dk
-        # 界面通用词不进搜索关键词（到处都是的词搜不出东西）
-        kws_clean = [k for k in kws if norm_token(k.get("word") or "") not in chrome] or kws
+        # 界面通用词不进搜索关键词（到处都是的词搜不出东西）；
+        # 但用户自己指定的词一律留着——他说了算。
+        kws_clean = [k for k in kws
+                     if (k.get("role") or "") == "user"
+                     or norm_token(k.get("word") or "") not in chrome] or kws
         groups.append({
             "index": gi,
             "members": idxs,

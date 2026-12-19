@@ -16,6 +16,7 @@ from app import llm as llm_mod
 from app import notify as notify_mod
 from app import ocr as ocr_mod
 from app import reader as reader_mod
+from app import store as store_mod
 from app.config import UPLOAD_DIR, get_settings
 from app.store import (
     EVENT_STATUS_LABELS,
@@ -92,7 +93,7 @@ def auto_title(keywords: list, clue: str) -> str:
     return head or "未命名线索"
 
 
-def _extract_content(text: str, clue_type: str, limit: int) -> tuple:
+def extract_main_keywords(text: str, clue_type: str = "image", limit: int = 12) -> tuple:
     """抓"主要内容"并选关键词。
 
     截图里有 @账号 / 《片名》 这类可靠主体时，只要主要内容（用户要的是"图片讲什么"，
@@ -145,7 +146,7 @@ def _extract(clue_type: str, clue: str, image_bytes: bytes = None) -> dict:
         ocr_text = ""
     # 先抓"主要内容"：截图里真正有信息量的只有 @账号 / 《片名》 / 集数标题 / 合集，
     # 界面词（热点 直播 商城 全屏）一律不算内容。
-    content, keywords = _extract_content(text, clue_type, limit)
+    content, keywords = extract_main_keywords(text, clue_type, limit)
     intents = kw_mod.detect_intents(text)
     if content.get("intent"):
         intents = list(dict.fromkeys(list(intents) + [content["intent"]]))
@@ -185,11 +186,20 @@ def create_from_clue(
     due_at: float = 0,
     title: str = "",
     custom: str = "",
+    tags: list = None,
 ) -> dict:
     """登记线索并立即开始自动调查。"""
     if clue_type not in ("text", "image", "url"):
         clue_type = "text"
     extracted = _extract(clue_type, clue, image_bytes)
+    user_words = [str(t).strip() for t in (tags or []) if str(t or "").strip()]
+    if user_words:
+        extracted["keywords"] = _merge_user_keywords(
+            extracted["keywords"], user_words, [], 12
+        )
+        extracted["intents"] = list(dict.fromkeys(
+            list(extracted["intents"]) + kw_mod.detect_intents(" ".join(user_words))
+        ))
     if not extracted["keywords"]:
         raise ValueError("没能从线索里提取到关键词，请补充描述或换一张更清晰的截图")
     final_title = (title or "").strip() or extracted.get("title_hint") or auto_title(extracted["keywords"], clue)
@@ -234,6 +244,26 @@ def link_related(eid_a: str, eid_b: str, reason: str = "", tokens=None) -> None:
         update_event(self_id, related=rel)
 
 
+def _norm_tags(tags) -> dict:
+    """用户指定的关键词：{"0": ["电影"], "2": ["电影","韩影"]} 或 [["电影"], ...] 都收。"""
+    out: dict = {}
+    if isinstance(tags, dict):
+        for k, v in tags.items():
+            if isinstance(v, str):
+                v = [v]
+            words = [str(w).strip() for w in (v or []) if str(w or "").strip()]
+            if words:
+                out[str(k)] = words
+    elif isinstance(tags, (list, tuple)):
+        for i, v in enumerate(tags):
+            if isinstance(v, str):
+                v = [v]
+            words = [str(w).strip() for w in (v or []) if str(w or "").strip()]
+            if words:
+                out[str(i)] = words
+    return out
+
+
 def _norm_images(images) -> list:
     """图片入参统一成 [(bytes, 文件名), ...]；文件名里常常带时间戳，是重要线索。"""
     out = []
@@ -250,6 +280,47 @@ def _norm_images(images) -> list:
     return out
 
 
+def _merge_user_keywords(base: list, user_words: list, group_words: list, limit: int = 12) -> list:
+    """把用户指定的关键词放到最前面，推荐词降权跟在后面。
+
+    用户说"电影"，这一组的关键词就该往"电影"上靠；程序自己推荐的词只作补充。
+    """
+    out: list = []
+    seen: set = set()
+
+    def put(word, score, role=""):
+        w = str(word or "").strip()
+        if not w or len(w) > 24:
+            return
+        low = w.lower()
+        if low in seen:
+            return
+        seen.add(low)
+        out.append({
+            "word": w,
+            "score": round(float(score), 4),
+            "weight": round(float(score), 4),
+            "type": "concept",
+            "count": 1,
+            "role": role,
+        })
+
+    for w in (group_words or []):
+        put(w, 0.99, "user")
+    for w in (user_words or []):
+        put(w, 1.0, "user")
+    for k in (base or []):
+        w = k.get("word") if isinstance(k, dict) else str(k)
+        role = k.get("role") if isinstance(k, dict) else ""
+        put(w, 0.35, role or "")
+    return out[: max(1, int(limit or 12))]
+
+
+def _ocr_cached(data: bytes, lang: str) -> dict:
+    """OCR 一次就够：推荐阶段和提交阶段用同一份文本（按图片哈希缓存）。"""
+    return ocr_mod.ocr_image_cached(data, lang)
+
+
 def create_batch(
     images=None,
     texts=None,
@@ -257,11 +328,15 @@ def create_batch(
     priority: str = "normal",
     custom: str = "",
     title: str = "",
+    tags=None,
+    group_tags=None,
 ) -> dict:
     """批量登记线索：OCR -> 自动分组 -> 建事件 -> 组间双向引用 -> 并行调查。
 
     images: [bytes, ...]   截图
     texts:  [str, ...]     文字线索（每行一条）
+    tags:   {序号: [词]}   用户给某张图指定的关键词
+    group_tags: [词]       用户给整组指定的关键词（所有图都带）
     """
     images = _norm_images(images)
     texts = [(t or "").strip() for t in (texts or []) if (t or "").strip()]
@@ -272,16 +347,19 @@ def create_batch(
     limit = int(settings.get("max_keywords") or 12)
     lang = settings.get("ocr_lang") or "chi_sim+eng"
 
+    tags = _norm_tags(tags)
+    group_tags = [str(t).strip() for t in (group_tags or []) if str(t or "").strip()]
+
     items = []
     for i, (data, orig_name) in enumerate(images):
         name, ctype = _save_image(data, "batch%s_%d" % (batch_id, i))
-        ocr = ocr_mod.ocr_image(data, lang)
+        ocr = _ocr_cached(data, lang)
         text = ocr.get("text") or ""
         stem = _file_stem(orig_name)
         # 文件名只用来找时间线索，不混进关键词（"Screenshot_xxx" 是噪声词）
         hint_text = text + ("\n" + stem if stem else "")
         # 截图：先抓"主要内容"，界面词不算内容
-        content, kws = _extract_content(text, "image", limit)
+        content, kws = extract_main_keywords(text, "image", limit)
         if not kws and stem:
             kws = kw_mod.extract_keywords(stem, topn=limit) or [{"word": stem[:40], "score": 0.8, "type": "term"}]
         intents = kw_mod.detect_intents(text)
@@ -289,11 +367,21 @@ def create_batch(
             intents = list(dict.fromkeys(list(intents) + [content["intent"]]))
         if job_mod.detect(text):
             intents = list(dict.fromkeys(list(intents) + ["job"]))
+        # 用户指定的词主导这一张（组词 + 本图词）
+        my_words = list(tags.get(str(i)) or []) + list(tags.get(i) or [])
+        if my_words or group_tags:
+            kws = _merge_user_keywords(kws, my_words, group_tags, limit)
+            # 用户写的词也参与意图判定：指定"电影"就走影视资源那条线
+            intents = list(dict.fromkeys(
+                list(intents) + kw_mod.detect_intents(" ".join(list(group_tags) + list(my_words)))
+            ))
         items.append({
             "index": i, "kind": "image", "text": text, "keywords": kws,
             "time_hint": cluster_mod.extract_time_hint(hint_text),
             "intents": intents, "image_path": name, "image_type": ctype,
             "image_name": orig_name or ("截图 %d" % (i + 1)),
+            "user_words": my_words,
+            "content_title": content.get("title") or "",
         })
     for j, t in enumerate(texts):
         kws = kw_mod.extract_keywords(t, topn=limit)
@@ -342,8 +430,33 @@ def create_batch(
         has_image = any(m["image_path"] for m in members)
         ocr_text = "\n".join((m["text"] or "") for m in members if m["text"])[:8000]
         clue_text = "\n".join(m["text"] for m in members if m["kind"] == "text")[:4000]
-        gtitle = (title or "").strip() if len(groups) == 1 else ""
-        gtitle = gtitle or g["title"]
+        # 用户指定的词：组词 + 本组成员的指定词
+        user_words = []
+        for m in members:
+            for w in (m.get("user_words") or []):
+                if w not in user_words:
+                    user_words.append(w)
+        for w in group_tags:
+            if w not in user_words:
+                user_words.append(w)
+        custom_title = (title or "").strip()
+        if custom_title and (len(groups) == 1 or user_words):
+            gtitle = custom_title
+        elif user_words:
+            # 标题以用户指定的词打头，后面接这张图本身的内容
+            rest = [str(k.get("word") or "") for k in kws
+                    if str(k.get("word") or "") not in user_words]
+            gtitle = " / ".join((user_words[:2] + rest[:2]))[:70]
+        else:
+            gtitle = g["title"]
+        if custom_title and not user_words and len(groups) > 1:
+            gtitle = g["title"]
+        if not custom_title and not user_words:
+            # 组里能识别出"主要内容"就用它当标题（"发布者 · 作品"），比词表拼的好看
+            for m in members:
+                if m.get("content_title"):
+                    gtitle = m["content_title"]
+                    break
         eid = create_event(
             title=gtitle,
             clue_type="image" if has_image else "text",
@@ -776,7 +889,7 @@ def reidentify_event(eid: str) -> dict:
         raise ValueError("这个事件没有留下原文，没法重新识别")
     settings = get_settings()
     limit = int(settings.get("max_keywords") or 12)
-    content, keywords = _extract_content(text, ev.get("clue_type") or "text", limit)
+    content, keywords = extract_main_keywords(text, ev.get("clue_type") or "text", limit)
     intents = kw_mod.detect_intents(text)
     if content.get("intent"):
         intents = list(dict.fromkeys(list(intents) + [content["intent"]]))

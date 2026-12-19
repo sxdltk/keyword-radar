@@ -196,7 +196,7 @@ def _media_queries(keywords: list) -> list:
         word = (k.get("word") or "").strip()
         if role and word and role not in roles:
             roles[role] = word
-    work = roles.get("work") or ""
+    work = roles.get("work") or roles.get("user") or ""
     channel = roles.get("channel") or ""
     series = roles.get("series") or ""
     genre = roles.get("genre") or ""
@@ -236,7 +236,7 @@ def build_plan(keywords: list, raw_queries: list, forced: dict, sources: list, i
     if is_media:
         role_words = []
         for k in keywords or []:
-            if isinstance(k, dict) and (k.get("role") or "") in ("work", "channel", "series"):
+            if isinstance(k, dict) and (k.get("role") or "") in ("work", "channel", "series", "user"):
                 w = (k.get("word") or "").strip()
                 if w and w not in role_words:
                     role_words.append(w)

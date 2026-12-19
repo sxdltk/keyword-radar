@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 
 from app.config import LITE, OCR_CLI, OCR_ENABLED, TESSERACT_BIN
 
@@ -52,6 +53,9 @@ def available() -> bool:
 
 
 MAX_EDGE = 2200
+# OCR 时间预算：小机器上别让一张图把整批拖死
+OCR_BUDGET = float(os.environ.get("KR_OCR_BUDGET", "150") or 150)
+OCR_PASS_TIMEOUT = float(os.environ.get("KR_OCR_PASS_TIMEOUT", "45") or 45)
 
 
 def _prepare(img):
@@ -155,12 +159,15 @@ def _ocr_cli(data: bytes, lang: str) -> dict:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
         best_text, best_conf, best_psm = "", 0.0, 0
+        deadline = time.time() + OCR_BUDGET
         for psm in (6, 11):
+            if time.time() > deadline:
+                break
             try:
                 proc = subprocess.run(
                     [bin_path, path, "stdout", "-l", lang, "--psm", str(psm), "tsv"],
                     capture_output=True,
-                    timeout=120,
+                    timeout=OCR_PASS_TIMEOUT,
                 )
             except Exception:
                 continue
@@ -183,6 +190,22 @@ def _ocr_cli(data: bytes, lang: str) -> dict:
             os.unlink(path)
         except OSError:
             pass
+
+
+def ocr_image_cached(data: bytes, lang: str = "chi_sim+eng") -> dict:
+    """带缓存的 OCR：同一张图只识别一次（推荐阶段 / 提交阶段共用结果）。"""
+    import hashlib
+
+    from app.store import get_ocr_cache, set_ocr_cache
+
+    h = hashlib.sha256(data or b"").hexdigest()
+    cached = get_ocr_cache(h)
+    if cached:
+        return {"ok": True, "text": cached, "confidence": 0, "variant": "cache", "psm": 0, "error": ""}
+    out = ocr_image(data, lang)
+    if out.get("text"):
+        set_ocr_cache(h, out["text"])
+    return out
 
 
 def ocr_image(data: bytes, lang: str = "chi_sim+eng") -> dict:
@@ -209,11 +232,18 @@ def ocr_image(data: bytes, lang: str = "chi_sim+eng") -> dict:
 
     img = _prepare(img)
     best = {"text": "", "score": 0.0, "variant": "", "psm": 0}
+    deadline = time.time() + OCR_BUDGET
     for vname, variant in _variants(img):
         for psm in (6, 11):
+            if time.time() > deadline:
+                break
             try:
                 cfg = f"--psm {psm} -c preserve_interword_spaces=1"
-                text = pytesseract.image_to_string(variant, lang=lang, config=cfg)
+                try:
+                    text = pytesseract.image_to_string(variant, lang=lang, config=cfg, timeout=OCR_PASS_TIMEOUT)
+                except TypeError:
+                    # 老版本 pytesseract 没有 timeout 参数
+                    text = pytesseract.image_to_string(variant, lang=lang, config=cfg)
             except Exception:
                 continue
             score = _quality(text)
@@ -221,7 +251,7 @@ def ocr_image(data: bytes, lang: str = "chi_sim+eng") -> dict:
                 best = {"text": text, "score": score, "variant": vname, "psm": psm}
             if best["score"] > 120:
                 break
-        if best["score"] > 180:
+        if best["score"] > 180 or time.time() > deadline:
             break
 
     text = best["text"].strip()
