@@ -332,3 +332,98 @@ color:var(--muted);border-radius:6px;width:20px;height:20px;line-height:1;cursor
 .rb-r{font-size:11.5px;color:var(--muted);margin-top:2px}
 .rb-k{display:flex;gap:6px;flex-wrap:wrap;margin-top:5px}
 .rb-kw{font-size:11px;color:#9fd4ff;background:#16233a;border:1px solid #24405c;border-radius:6px;padding:1px 7px}
+
+/* ================= 补充：对比度 / 新组件 / 移动端 ================= */
+
+/* 灰色小字之前太暗看不清，整体提亮一档 */
+:root{--muted:#9aa6bd}
+.empty{color:#98a3b8;font-size:13px}
+.tl-item time{color:#8e99ad}
+.inbox-item .d{color:#8e99ad;font-size:11.5px}
+.msel-item .cat{color:#8e99ad}
+.item .snip{color:#aab5c8}
+.hist .t div{color:#a3aec2}
+.prio.low{color:#9aa6bd}
+.hint{font-size:12.5px}
+.muted{font-size:12.5px}
+
+/* 历史页：搜索框 / 时间 / 详情 / 已删除 */
+.mini-search{width:auto;min-width:190px;max-width:320px;padding:6px 10px;font-size:12.5px}
+.hist-time{font-size:12px;color:var(--muted);margin-top:3px}
+.hist-detail{font-size:12.5px;color:#b3bdcf;margin-top:3px}
+.mini.dead{color:#8b93a7;border-style:dashed;cursor:default}
+.mini.dead:hover{color:#8b93a7;border-color:var(--line)}
+.dim{color:#8b93a7}
+.filter-cap{font-size:12px;color:#c3ccdb;font-weight:600;align-self:center;margin-right:4px}
+
+/* 宽屏别浪费两侧留白：结果区用满宽度 */
+main{max-width:1800px;padding:22px 30px 60px}
+.console-grid{grid-template-columns:340px minmax(460px,1fr)}
+.results{grid-template-columns:repeat(auto-fill,minmax(310px,1fr))}
+
+/* 窄屏：单栏堆叠、导航可收起、去掉嵌套滚动、触摸区不小于 40px */
+.nav-toggle{display:none}
+@media(max-width:1100px){
+  .ev-list{max-height:none;overflow:visible}
+  .prep-list{max-height:none;overflow:visible}
+  .detail-card{max-height:none;overflow:visible}
+}
+@media(max-width:860px){
+  .topbar{padding:10px 14px;gap:10px}
+  .tagline{display:none}
+  .nav-toggle{display:inline-flex;align-items:center;gap:6px;background:#212938;border:1px solid var(--line);
+    color:var(--text);padding:9px 13px;border-radius:9px;cursor:pointer;font-size:13px;min-height:40px}
+  .tabs{display:none;width:100%;order:5;margin-left:0;overflow-x:auto;padding-bottom:2px}
+  .topbar.nav-open .tabs{display:flex}
+  .tab{padding:10px 13px;min-height:40px;font-size:13.5px}
+  .status{display:none}
+  .top-right{margin-left:auto}
+  main{padding:14px 12px 48px}
+  .card{padding:14px 14px;border-radius:12px}
+  .console-grid{grid-template-columns:1fr;gap:12px}
+  .grid{grid-template-columns:1fr}
+  .results{grid-template-columns:1fr}
+  .btn{min-height:40px;display:inline-flex;align-items:center;justify-content:center}
+  .btn.small{min-height:36px}
+  .mini{min-height:36px;padding:6px 10px;font-size:12px}
+  .fchip{padding:8px 13px;font-size:13px}
+  .sw{padding:8px 13px;font-size:13px;min-height:36px}
+  textarea,input[type=text],input[type=password],input[type=number],input:not([type]){font-size:16px;padding:11px 12px}
+  .drawer{width:100%}
+  .toast{left:12px;right:12px;bottom:12px}
+  .actions-bar{position:static;background:none}
+}
+
+/* toast 长文本换行 + 关闭按钮 */
+.toast{display:flex;align-items:flex-start;gap:10px;max-width:min(420px,92vw);white-space:pre-wrap;
+  word-break:break-word;line-height:1.55}
+.toast-msg{flex:1;min-width:0}
+.toast-x{background:transparent;border:0;color:var(--muted);cursor:pointer;font-size:14px;
+  line-height:1;padding:2px 4px;flex:none}
+.toast-x:hover{color:var(--text)}
+
+/* 截图预览：按图片实际尺寸，识别文字并排对照 */
+.shot-detail{display:flex;gap:16px;align-items:flex-start}
+.shot-detail img{max-width:min(520px,48%);max-height:420px;width:auto;height:auto;
+  object-fit:contain;object-position:top left;border-radius:8px;background:#080b10;cursor:zoom-in}
+.shot-ocr{flex:1;min-width:0}
+.shot-ocr b{font-size:12px;color:var(--muted);font-weight:600}
+.shot-ocr pre{white-space:pre-wrap;word-break:break-word;font-size:12.5px;color:#b8c2d4;
+  max-height:420px;overflow:auto;margin:6px 0 0;font-family:inherit;line-height:1.6}
+@media(max-width:860px){
+  .shot-detail{flex-direction:column}
+  .shot-detail img{max-width:100%;max-height:260px}
+  .shot-ocr pre{max-height:200px}
+}
+
+/* 截图缩略图：完整显示，别裁掉 */
+.shot img{height:150px;object-fit:contain;object-position:center;background:#080b10}
+.thumb img{height:110px;object-fit:contain;object-position:center;background:#080b10}
+
+/* 关键词确认弹窗 */
+.confirm-item{border:1px solid var(--line);border-radius:11px;padding:11px 13px;margin-bottom:11px;background:#10141c}
+.confirm-n{font-size:12.5px;color:#cfd6e4;margin-bottom:8px}
+.chip.low{background:#3a2f14;border-color:#6b5322;color:#f0c07a}
+.chip.low .w{color:#f0c07a}
+.modal-box .chips{min-height:0;padding:8px;border-style:solid}
+.modal-box .add-row input{font-size:13px;padding:7px 10px}

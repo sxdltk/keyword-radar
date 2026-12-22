@@ -15,6 +15,7 @@
       <div class="tagline">给一条线索，平台去查，查完推报告给你，等你结案</div>
     </div>
   </div>
+  <button class="nav-toggle" id="navToggle" aria-label="打开导航">☰ 菜单</button>
   <nav class="tabs">
     <button class="tab active" data-view="console">事件台</button>
     <button class="tab" data-view="main">搜集台</button>
@@ -109,6 +110,7 @@
           <div class="switcher">
             <button class="sw active" data-mode="image">截图</button>
             <button class="sw" data-mode="text">文字</button>
+            <button class="sw" data-mode="url">链接</button>
           </div>
         </div>
 
@@ -132,6 +134,15 @@
 
         <div class="mode hidden" id="mode-text">
           <textarea id="textInput" rows="8" placeholder="粘贴一段话、一条报错、一个技术名词……&#10;&#10;例如：&#10;ERROR 502 Bad Gateway nginx upstream prematurely closed connection&#10;或者：想找 FastAPI 在 K8s 上的部署教程和源码"></textarea>
+        </div>
+
+        <div class="mode hidden" id="mode-url">
+          <input id="urlInput" placeholder="https://… 要读的页面、文档或仓库">
+          <div class="hint" style="margin-top:7px">平台会先读这个页面，抓住里面的技术线索再展开检索</div>
+          <div class="actions">
+            <button class="btn small" id="readUrlBtn">读取页面</button>
+            <span class="hint" id="urlHint"></span>
+          </div>
         </div>
 
         <div class="actions">
@@ -190,8 +201,17 @@
 
   <section class="view hidden" id="view-history">
     <div class="card">
-      <div class="card-head"><h2>历史任务</h2><button class="btn ghost small" id="refreshHistory">刷新</button></div>
+      <div class="card-head"><h2>历史任务</h2>
+        <div class="head-actions">
+          <input id="histSearch" class="mini-search" placeholder="搜索活动记录（标题 / 详情 / 链接）">
+          <button class="btn ghost small" id="refreshHistory">刷新</button>
+        </div>
+      </div>
       <div id="historyList" class="history-list"></div>
+      <div class="actions">
+        <button class="btn ghost small hidden" id="histMore">加载更多</button>
+        <span class="hint" id="histCount"></span>
+      </div>
     </div>
   </section>
 
@@ -312,6 +332,7 @@
 </div>
 
 <div class="toast hidden" id="toast"></div>
+<script src="/static/kwconfirm.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

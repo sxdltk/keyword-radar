@@ -56,12 +56,48 @@ function esc(s) {
   ));
 }
 
+
+/* 时间显示：默认相对时间（2 天前），悬停看准确时间 */
+function relTime(ts) {
+  const diff = Date.now() / 1000 - Number(ts || 0);
+  if (!(diff > 0)) return "刚刚";
+  if (diff < 60) return "刚刚";
+  if (diff < 3600) return Math.floor(diff / 60) + " 分钟前";
+  if (diff < 86400) return Math.floor(diff / 3600) + " 小时前";
+  if (diff < 86400 * 30) return Math.floor(diff / 86400) + " 天前";
+  if (diff < 86400 * 365) return Math.floor(diff / 86400 / 30) + " 个月前";
+  return Math.floor(diff / 86400 / 365) + " 年前";
+}
+
+function fmtFull(ts) {
+  const d = new Date(Number(ts || 0) * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) +
+    " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+}
+
+function timeCell(ts) {
+  if (!ts) return '<span class="dim">—</span>';
+  return '<span title="' + fmtFull(ts) + '">' + esc(relTime(ts)) + "</span>";
+}
 function toast(msg, ms) {
   const el = $("#toast");
-  el.textContent = msg;
+  // 长文本换行显示，右上角可手动关掉
+  el.innerHTML = "";
+  const span = document.createElement("span");
+  span.className = "toast-msg";
+  span.textContent = msg;
+  const btn = document.createElement("button");
+  btn.className = "toast-x";
+  btn.type = "button";
+  btn.title = "关闭";
+  btn.textContent = "✕";
+  btn.addEventListener("click", () => el.classList.add("hidden"));
+  el.appendChild(span);
+  el.appendChild(btn);
   el.classList.remove("hidden");
   clearTimeout(el._t);
-  el._t = setTimeout(() => el.classList.add("hidden"), ms || 2600);
+  el._t = setTimeout(() => el.classList.add("hidden"), ms || 3200);
 }
 
 const TYPE_LABEL = {
@@ -69,6 +105,8 @@ const TYPE_LABEL = {
   package: "软件包", model: "模型/数据集", video: "视频", discussion: "问答讨论",
   resource: "影视资源", docs: "文档", web: "网页", other: "其他"
 };
+/* 只有软件 / 代码类结果才给"安装命令"，别在无关结果上乱冒 */
+const INSTALLABLE_TYPES = ["software", "package", "source_code", "deployment"];
 const BADGE = {
   deployment: "deploy", tutorial: "tut", source_code: "code", package: "pkg",
   model: "model", video: "video", discussion: "disc", software: "pkg",
@@ -121,7 +159,7 @@ function hitCard(h, idx) {
     '<button class="mini" data-act="sum">读页面</button>' +
     '<button class="mini" data-act="fav">收藏</button>' +
     '<button class="mini" data-act="copy">复制链接</button>' +
-    '<button class="mini" data-act="install">安装命令</button>' +
+    (INSTALLABLE_TYPES.indexOf(h.type) >= 0 ? '<button class="mini" data-act="install">安装命令</button>' : "") +
     "</div></div>";
 }
 
@@ -134,7 +172,8 @@ function bindHitCards(root, list, eventId) {
     el.querySelector('[data-act="copy"]').addEventListener("click", () => {
       navigator.clipboard.writeText(h.url).then(() => toast("链接已复制")).catch(() => toast(h.url));
     });
-    el.querySelector('[data-act="install"]').addEventListener("click", () => {
+    const instBtn = el.querySelector('[data-act="install"]');
+    if (instBtn) instBtn.addEventListener("click", () => {
       const cmd = (h.meta && h.meta.install) || ("git clone " + h.url);
       navigator.clipboard.writeText(cmd).then(() => toast("已复制：" + cmd)).catch(() => toast(cmd));
     });
@@ -370,13 +409,17 @@ function refreshHitsView() {
   const shown = list.slice(0, cap);
   const resBox = box.querySelector("#evResults");
   if (resBox) {
-    resBox.innerHTML = shown.map((h, i) => hitCard(h, i)).join("");
-    bindHitCards(resBox, list);
+    if (!list.length) {
+      resBox.innerHTML = '<div class="empty">没有符合当前筛选的结果，换个渠道、类型或关键词再试试</div>';
+    } else {
+      resBox.innerHTML = shown.map((h, i) => hitCard(h, i)).join("");
+      bindHitCards(resBox, list);
+    }
   }
   const meta = box.querySelector('[data-acc="ev-hits"] .acc-meta');
-  if (meta) meta.textContent = list.length + " 条";
+  if (meta) meta.textContent = hits.length + " 条资料";
   const hint = box.querySelector("#evFilterHint");
-  if (hint) hint.textContent = "命中 " + list.length + " / " + hits.length + " 条";
+  if (hint) hint.textContent = "当前筛选命中 " + list.length + " 条（共 " + hits.length + " 条资料）";
   const more = box.querySelector('[data-acc="ev-hits"] .more-row');
   if (list.length > cap) {
     if (more) more.remove();
@@ -408,7 +451,7 @@ function renderKwBlock(ev, kws) {
   const words = (ev.keywords || []).map((k) => (k.word || k));
   if (!EV.kwEdit) {
     return '<div class="chips" style="margin-bottom:12px">' + (ev.keywords || []).map((k) =>
-      '<span class="chip">' + esc(k.word || k) + '<span class="w">' + Math.round((k.score || 0) * 100) + "</span></span>").join("") +
+      '<span class="chip" title="' + esc((k.role === "user" ? "你指定的词" : "关键词匹配分（0-100，越高说明越贴近这条线索）")) + '">' + esc(k.word || k) + '<span class="w">' + Math.round((k.score || 0) * 100) + "</span></span>").join("") +
       '<button class="btn ghost small" data-kw-reid="1">重新识别</button>' +
       '<button class="btn ghost small" data-kw-edit="1">编辑关键词</button></div>';
   }
@@ -437,19 +480,63 @@ async function saveKeywords(rerun) {
     await selectEvent(ev.id);
   } catch (err) { toast("保存失败：" + err.message); }
 }
-/* ===================== 顶部导航 ===================== */
+/* ===================== 顶部导航（带 hash 路由） ===================== */
+/* 路由：#/events/:id · #/collect · #/history · #/favorites · #/settings
+   刷新和后退都能回到原来那个页面/事件，不用改后端 */
+const VIEW_HASH = { console: "#/events", main: "#/collect", history: "#/history",
+  favorites: "#/favorites", settings: "#/settings" };
+
+function parseRoute() {
+  const h = String(location.hash || "").replace(/^#\/?/, "");
+  const parts = h.split("/").filter(Boolean);
+  if (!parts.length) return { view: "console", id: "" };
+  const head = parts[0];
+  if (head === "events") return { view: "console", id: parts[1] || "" };
+  if (head === "collect") return { view: "main", id: "" };
+  if (head === "history") return { view: "history", id: "" };
+  if (head === "favorites") return { view: "favorites", id: "" };
+  if (head === "settings") return { view: "settings", id: "" };
+  return { view: "console", id: "" };
+}
+
+function showView(view, id) {
+  $$(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+  $$(".view").forEach((v) => v.classList.add("hidden"));
+  const target = $("#view-" + view);
+  if (target) target.classList.remove("hidden");
+  // 切页面滚回顶部，别停在上一页的位置
+  window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+  if (view === "console") {
+    loadEvents();
+    if (id && (!EV.current || EV.current.id !== id)) selectEvent(id);
+  }
+  if (view === "history") loadHistory(false);
+  if (view === "favorites") loadFavorites();
+  if (view === "settings") loadSettings();
+}
+
+function applyRoute() {
+  const r = parseRoute();
+  showView(r.view, r.id);
+}
+
+window.addEventListener("hashchange", applyRoute);
+
 $$(".tab").forEach((btn) => {
   btn.addEventListener("click", () => {
-    $$(".tab").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
     const view = btn.dataset.view;
-    $$(".view").forEach((v) => v.classList.add("hidden"));
-    $("#view-" + view).classList.remove("hidden");
-    if (view === "console") loadEvents();
-    if (view === "history") loadHistory();
-    if (view === "favorites") loadFavorites();
-    if (view === "settings") loadSettings();
+    const h = VIEW_HASH[view] || "#/events";
+    // 窄屏点完就把菜单收起来
+    const bar = document.querySelector(".topbar");
+    if (bar) bar.classList.remove("nav-open");
+    if (location.hash === h) { showView(view, ""); return; }
+    location.hash = h;
   });
+});
+
+$("#navToggle").addEventListener("click", () => {
+  const bar = document.querySelector(".topbar");
+  if (bar) bar.classList.toggle("nav-open");
 });
 
 /* ===================== 通知：收件箱 + 浏览器弹窗 ===================== */
@@ -492,18 +579,13 @@ async function loadInbox() {
     '<div class="inbox-item ' + (n.status === "unread" ? "unread" : "") + '" data-eid="' + esc(n.event_id || "") + '">' +
     '<div class="t">' + esc(n.title) + "</div>" +
     '<div class="b">' + esc((n.body || "").slice(0, 220)) + "</div>" +
-    '<div class="d">' + new Date((n.created_at || 0) * 1000).toLocaleString() +
+    '<div class="d">' + timeCell(n.created_at) +
     (n.event_title ? " · " + esc(n.event_title) : "") + "</div></div>").join("");
   box.querySelectorAll(".inbox-item").forEach((el) => el.addEventListener("click", async () => {
     const eid = el.dataset.eid;
     if (!eid) return;
     $("#inboxDrawer").classList.add("hidden");
-    $$(".tab").forEach((x) => x.classList.remove("active"));
-    $('.tab[data-view="console"]').classList.add("active");
-    $$(".view").forEach((v) => v.classList.add("hidden"));
-    $("#view-console").classList.remove("hidden");
-    await loadEvents();
-    await selectEvent(eid);
+    location.hash = "#/events/" + eid;
   }));
 }
 
@@ -762,6 +844,22 @@ $("#createEventBtn").addEventListener("click", async () => {
     let batch = null;
     if (EV.clueType === "image") {
       if (!EV.images.length) { toast("先选择截图"); return; }
+      // 调查前先确认关键词：识别把握不大的词标出来，改完再开始调查
+      let confirmMap = null;
+      try {
+        const fdPrev = new FormData();
+        EV.images.forEach((im) => fdPrev.append("image", im.file, im.name));
+        btn.textContent = "识别中…";
+        const pv = await api("/api/events/preview", { method: "POST", body: fdPrev });
+        btn.textContent = "登记中…";
+        if ((pv.items || []).length) {
+          const res = await openKwConfirm(pv.items);
+          if (res) confirmMap = res;
+        }
+      } catch (err) {
+        toast("识别失败：" + err.message, 4000);
+        btn.textContent = "登记中…";
+      }
       const fd = new FormData();
       EV.images.forEach((im) => fd.append("image", im.file, im.name));
       fd.append("clue_type", "image");
@@ -778,6 +876,7 @@ $("#createEventBtn").addEventListener("click", async () => {
       if (EV.images.length > 1) {
         if (Object.keys(tagsMap).length) fd.append("tags", JSON.stringify(tagsMap));
         if ((EV.groupTags || []).length) fd.append("group_tags", JSON.stringify(EV.groupTags));
+        if (confirmMap) fd.append("confirm", JSON.stringify(confirmMap));
         batch = await api("/api/events/batch", { method: "POST", body: fd });
         ev = (batch.events || [])[0];
       } else {
@@ -786,6 +885,8 @@ $("#createEventBtn").addEventListener("click", async () => {
           if (!one.some((x) => x.toLowerCase() === String(w).toLowerCase())) one.push(w);
         });
         if (one.length) fd.append("tags", JSON.stringify(one));
+        const cw = confirmMap && (confirmMap["0"] || confirmMap[0]);
+        if (cw && cw.length) fd.append("confirm", JSON.stringify(cw));
         ev = await api("/api/events", { method: "POST", body: fd });
       }
       EV.batchTitle = "";
@@ -847,6 +948,10 @@ $("#createEventBtn").addEventListener("click", async () => {
 });
 
 async function loadEvents(quiet) {
+  if (!quiet) {
+    const box = $("#evList");
+    if (box && !EV.list.length) box.innerHTML = '<div class="empty">加载中…</div>';
+  }
   const data = await api("/api/events");
   EV.list = data.events || [];
   EV.overview = data.overview || null;
@@ -891,7 +996,7 @@ function renderEventList() {
       (rel ? '<span class="rel-badge" title="关联事件">关联 ' + rel + "</span>" : "") +
       (e.batch ? '<span class="batch-badge" title="同一次批量上传">同批</span>' : "") +
       (e.priority !== "normal" ? '<span class="prio ' + esc(e.priority) + '">' + esc(e.priority) + "</span>" : "") +
-      "<span>" + new Date((e.created_at || 0) * 1000).toLocaleString() + "</span>" +
+      "<span>" + timeCell(e.created_at) + "</span>" +
       (e.hit_count ? "<span>" + e.hit_count + " 条资料</span>" : "") +
       (kws ? "<span>· " + esc(kws) + "</span>" : "") +
       "</div></div></div>";
@@ -903,6 +1008,8 @@ function renderEventList() {
 let evPoll = null;
 async function selectEvent(id) {
   clearInterval(evPoll);
+  const detailBox = $("#evDetail");
+  if (detailBox) detailBox.innerHTML = '<div class="empty">加载中…</div>';
   const ev = await api("/api/events/" + id);
   EV.current = ev;
   EV.typeFilter = "all";
@@ -914,6 +1021,8 @@ async function selectEvent(id) {
   EV.hitsExpanded = false;
   renderEventDetail(ev);
   renderEventList();
+  // 地址栏跟着走：刷新/后退还能回到这个事件
+  if (location.hash !== "#/events/" + ev.id) location.hash = "#/events/" + ev.id;
   // 单栏布局时详情在列表下方，直接滚过去，别让人自己拉到底
   const panel = $("#evDetail");
   if (panel && window.matchMedia("(max-width:1100px)").matches) {
@@ -946,7 +1055,7 @@ function renderEventDetail(ev) {
     '<span class="st ' + esc(ev.status) + '">' + esc(ev.status_label || ev.status) + "</span>" +
     (ev.priority !== "normal" ? '<span class="prio ' + esc(ev.priority) + '">' + esc(ev.priority) + "</span>" : "") +
     "</div>";
-  html += '<div class="d-sub"><span>登记于 ' + new Date((ev.created_at || 0) * 1000).toLocaleString() + "</span>" +
+  html += '<div class="d-sub"><span>登记于 ' + timeCell(ev.created_at) + "</span>" +
     "<span>· " + (kws.length) + " 个关键词</span>" +
     (ev.clue_type ? "<span>· 线索：" + esc(ev.clue_type) + "</span>" : "") +
     (ev.time_hint ? '<span>· 时间线索：' + esc(ev.time_hint) + "</span>" : "") +
@@ -966,7 +1075,10 @@ function renderEventDetail(ev) {
       '<img src="/api/events/' + esc(ev.id) + '/image/' + i + '" alt="线索截图 ' + (i + 1) + '">' +
       '<span>' + esc(im.title || ("截图 " + (i + 1))) + "</span></div>").join("") + "</div>";
   } else if (ev.image_path) {
-    html += '<div class="clue-box' + (jobDataEarly ? " job-shot" : "") + '"><img data-zoom="/api/events/' + esc(ev.id) + '/image" src="/api/events/' + esc(ev.id) + '/image" alt="线索截图"></div>';
+    html += '<div class="clue-box shot-detail' + (jobDataEarly ? " job-shot" : "") + '">' +
+      '<img data-zoom="/api/events/' + esc(ev.id) + '/image" src="/api/events/' + esc(ev.id) + '/image" alt="线索截图">' +
+      (ev.ocr_text ? '<div class="shot-ocr"><b>截图里识别到的文字</b><pre>' + esc(String(ev.ocr_text).slice(0, 1500)) + "</pre></div>" : "") +
+      "</div>";
   }
   if (ev.clue) {
     html += '<div class="clue-box">' + esc(ev.clue).slice(0, 1200) + "</div>";
@@ -1018,16 +1130,18 @@ function renderEventDetail(ev) {
     const list = EV.typeFilter === "all" ? base : base.filter((h) => h.type === EV.typeFilter);
     const cap = EV.hitsExpanded ? list.length : 24;
     const shown = list.slice(0, cap);
-    html += accBlock("ev-hits", "调查资料", list.length + " 条",
-      '<div class="filter-row" id="evSrcRow">' + sourceFilterRow(hits) + "</div>" +
-      '<div class="filter-row" id="evTypeRow">' + typeFilterRow(hits, groups, EV.typeFilter) + "</div>" +
+    html += accBlock("ev-hits", "调查资料", hits.length + " 条资料",
+      '<div class="filter-row" id="evSrcRow"><span class="filter-cap">按渠道</span>' + sourceFilterRow(hits) + "</div>" +
+      '<div class="filter-row" id="evTypeRow"><span class="filter-cap">按类型</span>' + typeFilterRow(hits, groups, EV.typeFilter) + "</div>" +
       '<div class="filter-bar">' +
       '<input id="evTextFilter" placeholder="按标题 / 链接 / 关键词过滤资料" value="' + esc(EV.evTextFilter) + '">' +
       '<select id="evTimeFilter">' + timeFilterHtml() + "</select>" +
       '<button type="button" class="btn ghost small" id="evClearFilter">清除筛选</button>' +
-      '<span class="hint" id="evFilterHint">命中 ' + list.length + " / " + hits.length + " 条</span></div>" +
-      '<div class="results" id="evResults">' + shown.map((h, i) => hitCard(h, i)).join("") + "</div>" +
-      (list.length > cap ? '<div class="more-row"><button type="button" class="btn ghost small" data-more-hits="1">展开全部 ' + list.length + ' 条</button></div>' : ""),
+      '<span class="hint" id="evFilterHint">当前筛选命中 ' + list.length + " 条（共 " + hits.length + " 条资料）</span></div>" +
+      (list.length
+        ? '<div class="results" id="evResults">' + shown.map((h, i) => hitCard(h, i)).join("") + "</div>" +
+          (list.length > cap ? '<div class="more-row"><button type="button" class="btn ghost small" data-more-hits="1">展开全部 ' + list.length + ' 条</button></div>' : "")
+        : '<div class="empty">没有符合当前筛选的结果，换个渠道、类型或关键词再试试</div>'),
       true);
   } else if (ev.status === "awaiting_action") {
     html += '<div class="empty">报告为空，可能是渠道暂时不可用</div>';
@@ -1036,7 +1150,7 @@ function renderEventDetail(ev) {
   if ((ev.log || []).length) {
     html += accBlock("ev-log", "事件时间线", (ev.log || []).length + " 条",
       '<div class="timeline">' + (ev.log || []).map((l) =>
-      '<div class="tl-item kind-' + esc(l.kind) + '"><time>' + new Date((l.at || 0) * 1000).toLocaleString() +
+      '<div class="tl-item kind-' + esc(l.kind) + '"><time>' + timeCell(l.at) +
       "</time>" + esc(l.message) + "</div>").join("") + "</div>", false);
   }
 
@@ -1227,6 +1341,8 @@ $$(".sw[data-mode]").forEach((btn) => {
     S.mode = btn.dataset.mode;
     $("#mode-image").classList.toggle("hidden", S.mode !== "image");
     $("#mode-text").classList.toggle("hidden", S.mode !== "text");
+    const mu = $("#mode-url");
+    if (mu) mu.classList.toggle("hidden", S.mode !== "url");
   });
 });
 
@@ -1272,6 +1388,23 @@ function handleFile(file) {
   };
   reader.readAsDataURL(file);
 }
+/* 搜集台：链接模式（读页面 → 提关键词） */
+$("#readUrlBtn").addEventListener("click", async () => {
+  const url = ($("#urlInput").value || "").trim();
+  const hint = $("#urlHint");
+  if (!url) { hint.textContent = "先填一个链接"; return; }
+  hint.textContent = "读取中…";
+  try {
+    const data = await api("/api/summary?url=" + encodeURIComponent(url));
+    S.urlText = data.text || "";
+    S.urlTitle = data.title || "";
+    hint.innerHTML = "已读取：" + esc(data.title || url) + "（" + (data.text_len || 0) + " 字）" +
+      (data.blocked ? "<br>这个站点要登录：在「设置 → 站点 Cookie」贴上 Cookie 再读一次" : "");
+  } catch (err) {
+    hint.textContent = "读取失败：" + friendlyError(err.message);
+  }
+});
+
 $("#clearImage").addEventListener("click", () => {
   S.imageData = null; fileInput.value = "";
   $("#preview").classList.add("hidden");
@@ -1288,6 +1421,15 @@ $("#analyzeBtn").addEventListener("click", async () => {
       fd.append("image", S.imageData);
       fd.append("text", $("#textInput").value || "");
       applyAnalysis(await api("/api/analyze/image", { method: "POST", body: fd }));
+    } else if (S.mode === "url") {
+      const url = ($("#urlInput").value || "").trim();
+      if (!url) { toast("先填一个链接"); return; }
+      const data = await api("/api/summary?url=" + encodeURIComponent(url));
+      const body = (data.text || "") + "\n" + (data.title || "");
+      if (!body.trim()) { toast("这个页面没读到正文，换个链接试试"); return; }
+      applyAnalysis(await api("/api/analyze/text", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: body })
+      }));
     } else {
       const text = $("#textInput").value.trim();
       if (!text) { toast("先输入一段文字"); return; }
@@ -1321,7 +1463,7 @@ function renderChips() {
   $("#kwCount").textContent = S.keywords.length;
   if (!S.keywords.length) { box.innerHTML = '<div class="empty">识别结果会出现在这里，可删可增</div>'; return; }
   box.innerHTML = S.keywords.map((k, i) =>
-    '<span class="chip' + (k.manual ? " manual" : "") + '">' + esc(k.word) +
+    '<span class="chip' + (k.manual ? " manual" : "") + '" title="' + esc(k.manual ? "手动加的词" : "关键词匹配分（0-100，越高说明越贴近这条线索）") + '">' + esc(k.word) +
     '<span class="w">' + Math.round((k.score || 0) * 100) + '</span><span class="x" data-i="' + i + '">×</span></span>').join("");
   box.querySelectorAll(".x").forEach((x) => x.addEventListener("click", () => {
     S.keywords.splice(Number(x.dataset.i), 1);
@@ -1565,12 +1707,9 @@ async function toggleFav(r, eventId) {
 
 /* 从收藏/历史跳回事件台并选中某个事件 */
 function gotoConsole(eid) {
-  $$(".tab").forEach((x) => x.classList.remove("active"));
-  $('.tab[data-view="console"]').classList.add("active");
-  $$(".view").forEach((v) => v.classList.add("hidden"));
-  $("#view-console").classList.remove("hidden");
-  loadEvents();
-  if (eid) selectEvent(eid);
+  const h = eid ? "#/events/" + eid : "#/events";
+  if (location.hash === h) { showView("console", eid || ""); return; }
+  location.hash = h;
 }
 /* 历史 / 收藏 */
 const HIST_KIND = {
@@ -1578,10 +1717,15 @@ const HIST_KIND = {
   closed: "已结案", deleted: "已删除", keywords: "改过关键词",
 };
 
-async function loadHistory() {
-  const data = await api("/api/history");
+async function loadHistory(more) {
   const box = $("#historyList");
+  if (!more) { EV.histPage = 1; EV.histEntries = []; }
+  if (!EV.histEntries || !EV.histEntries.length) box.innerHTML = '<div class="empty">加载中…</div>';
+  const q = (EV.histQ || "").trim();
+  const data = await api("/api/history?page=" + (EV.histPage || 1) + "&size=40&q=" + encodeURIComponent(q));
   const entries = data.entries || [];
+  EV.histEntries = (EV.histEntries || []).concat(entries);
+  EV.histTotal = data.total || 0;
   const tasks = data.tasks || [];
   const ledger = data.events || [];
   let html = "";
@@ -1589,34 +1733,49 @@ async function loadHistory() {
   html += '<div class="card-head sub-head"><h2>事件台账</h2><span class="hint">' + ledger.length + " 个事件</span></div>";
   html += ledger.length ? ledger.map((e) => {
       const st = (e.detail || "").split(" · ")[0];
+      const times = "创建 " + timeCell(e.created_at) + " · 更新 " + timeCell(e.updated_at) +
+        (e.viewed_at ? " · 查看 " + timeCell(e.viewed_at) : "");
       return '<div class="hist-row"><span class="hist-kind">' + esc(st || "事件") + "</span>" +
         '<div class="t" style="flex:1;min-width:0"><b>' + esc(e.title || "") + "</b>" +
-        '<div style="font-size:11px;color:#5d6577">' + new Date((e.at || 0) * 1000).toLocaleString() + "</div></div>" +
+        '<div class="hist-time">' + times + "</div></div>" +
         (e.event_id ? '<button class="mini" data-hv-event="' + esc(e.event_id) + '">打开</button>' : "") +
         "</div>";
     }).join("") : '<div class="empty">还没有事件</div>';
   // 活动记录：读过页面、改过关键词、结案、删除事件都记在这里
-  html += '<div class="card-head sub-head"><h2>活动记录</h2><span class="hint">' + entries.length + " 条</span></div>";
-  html += entries.length ? entries.map((e) => {
+  const shown = EV.histEntries || [];
+  const hq = (EV.histQ || "").trim();
+  html += '<div class="card-head sub-head"><h2>活动记录</h2><span class="hint">已显示 ' +
+    shown.length + " / " + (EV.histTotal || 0) + " 条</span></div>";
+  html += shown.length ? shown.map((e) => {
       const label = HIST_KIND[e.kind] || e.kind || "记录";
-      const jump = e.event_id ? '<button class="mini" data-hv-event="' + esc(e.event_id) + '">打开事件</button>' : "";
+      const gone = e.event_id && e.event_exists === false;
+      const jump = e.event_id && !gone ? '<button class="mini" data-hv-event="' + esc(e.event_id) + '">打开事件</button>' : "";
+      const dead = gone ? '<span class="mini dead">已删除</span>' : "";
       const link = e.url ? '<a class="mini" href="' + esc(e.url) + '" target="_blank" rel="noopener">打开页面</a>' : "";
       return '<div class="hist-row"><span class="hist-kind">' + esc(label) + "</span>" +
         '<div class="t" style="flex:1;min-width:0"><b>' + esc(e.title || "") + "</b>" +
-        (e.detail ? '<div style="font-size:11.5px;color:var(--muted)">' + esc(e.detail) + "</div>" : "") +
-        '<div style="font-size:11px;color:#5d6577">' + new Date((e.at || 0) * 1000).toLocaleString() + "</div></div>" +
-        link + jump + "</div>";
-    }).join("") : '<div class="empty">还没有活动记录</div>';
+        (e.detail ? '<div class="hist-detail">' + esc(e.detail) + "</div>" : "") +
+        '<div class="hist-time">' + timeCell(e.at) + "</div></div>" +
+        link + dead + jump + "</div>";
+    }).join("") : '<div class="empty">' + (hq ? "没有符合条件的结果，换个词再搜搜" : "还没有活动记录") + "</div>";
   // 检索任务：搜集台跑过的每一次检索
   html += '<div class="card-head sub-head"><h2>检索任务</h2><span class="hint">' + tasks.length + " 条</span></div>";
   html += tasks.length ? tasks.map((t) => {
       const kws = (t.keywords || []).map((k) => (k.word || k)).slice(0, 6).join("、");
       return '<div class="hist"><span class="dot ' + esc(t.status) + '"></span>' +
-        '<div class="t"><b>' + esc(t.title || t.id) + "</b><div>" + new Date((t.created_at || 0) * 1000).toLocaleString() + " · " + esc(kws) + "</div></div>" +
+        '<div class="t"><b>' + esc(t.title || t.id) + '</b><div class="hist-time">' + timeCell(t.created_at) + " · " + esc(kws) + "</div></div>" +
         '<button class="mini" data-open="' + esc(t.id) + '">打开</button>' +
         '<button class="mini" data-del="' + esc(t.id) + '">删除</button></div>';
     }).join("") : '<div class="empty">还没有检索任务（在「搜集台」跑一次检索就会出现在这里）</div>';
   box.innerHTML = html;
+  const moreBtn = $("#histMore");
+  if (moreBtn) {
+    const left = (EV.histTotal || 0) - (EV.histEntries || []).length;
+    moreBtn.classList.toggle("hidden", left <= 0);
+    moreBtn.textContent = "加载更多（还有 " + left + " 条）";
+  }
+  const cnt = $("#histCount");
+  if (cnt) cnt.textContent = (EV.histTotal || 0) + " 条活动记录" + (hq ? "（搜索：" + hq + "）" : "");
   box.querySelectorAll("[data-hv-event]").forEach((b) => b.addEventListener("click", () => {
     gotoConsole(b.dataset.hvEvent);
   }));
@@ -1635,12 +1794,28 @@ async function loadHistory() {
     loadHistory();
   }));
 }
-$("#refreshHistory").addEventListener("click", loadHistory);
+$("#refreshHistory").addEventListener("click", () => loadHistory(false));
+$("#histMore").addEventListener("click", () => { EV.histPage = (EV.histPage || 1) + 1; loadHistory(true); });
+let histTimer = null;
+$("#histSearch").addEventListener("input", (e) => {
+  EV.histQ = e.target.value || "";
+  clearTimeout(histTimer);
+  histTimer = setTimeout(() => loadHistory(false), 300);
+});
 
 async function loadFavorites() {
   const data = await api("/api/favorites");
   const box = $("#favList");
-  if (!(data.favorites || []).length) { box.innerHTML = '<div class="empty">还没有收藏</div>'; return; }
+  if (!(data.favorites || []).length) {
+    box.innerHTML = '<div class="empty">还没有收藏。在资料卡片上点「收藏」，或读页面后自动收藏，就存在这里了。</div>' +
+      '<div class="actions"><button class="btn ghost small" id="favGoEvents">去事件台找线索</button>' +
+      '<button class="btn ghost small" id="favGoCollect">去搜集台检索</button></div>';
+    const ge = $("#favGoEvents");
+    if (ge) ge.addEventListener("click", () => { location.hash = "#/events"; });
+    const gc = $("#favGoCollect");
+    if (gc) gc.addEventListener("click", () => { location.hash = "#/collect"; });
+    return;
+  }
   box.innerHTML = data.favorites.map((f) =>
     '<div class="hist"><div class="t"><b>' + esc(f.title || f.url) + "</b><div>" + esc(f.source || "") + " · " + esc(f.url) + "</div>" +
     (f.event_title ? '<div style="font-size:11.5px;color:var(--muted)">属于事件：' + esc(f.event_title) + "</div>" : "") +
@@ -1816,7 +1991,15 @@ $("#logoutBtn").addEventListener("click", async () => {
 async function refreshStatus() {
   const h = await api("/api/health");
   const llm = h.llm || {};
-  $("#engineStatus").textContent = "渠道 " + h.sources + " 个 · 云端模型 " + (llm.configured && llm.enabled ? "已启用" : "未启用（本地离线）");
+  const el = $("#engineStatus");
+  const on = !!(llm.configured && llm.enabled);
+  el.textContent = "渠道 " + h.sources + " 个 · 云端模型 " + (on ? "已启用" : "未启用（本地离线）");
+  el.title = on
+    ? "云端模型已启用：截图和线索会额外交给视觉大模型理解，关键词更准，代价是要把内容发到第三方模型接口"
+    : "当前只用本地离线识别（tesseract OCR + 中文分词），截图和线索不出这台机器，速度快、零费用，但关键词没那么准。" +
+      "想开：去「设置 → 云端模型」填 API Key 并勾上启用，点这里也能过去";
+  el.style.cursor = "pointer";
+  el.onclick = () => { location.hash = "#/settings"; };
 }
 
 (async function init() {
@@ -1832,6 +2015,9 @@ async function refreshStatus() {
     await loadKeywordSuggestions();
     pollNotifications();
     setInterval(pollNotifications, 8000);
+    // 地址栏路由：#/events/:id · #/collect · #/history · #/favorites · #/settings
+    if (!location.hash) history.replaceState(null, "", "#/events");
+    applyRoute();
   } catch (err) {
     toast("初始化失败：" + err.message);
   }
