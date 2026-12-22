@@ -1,5 +1,6 @@
 """关键词预处理面板验收：历史关键词推荐 → 点选 → 自己输入 → 提交后主导关键词。"""
 import argparse
+import http.cookiejar
 import json
 import os
 import urllib.request
@@ -9,10 +10,25 @@ from playwright.sync_api import sync_playwright
 DEFAULT_URL = "https://8848-agq5qvrbk3hnjdvvdgkiproj3u.instabox.tech"
 FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "batch10")
 
+# 平台有登录页：脚本用同一个 Cookie 会话访问 API
+COOKIES = http.cookiejar.CookieJar()
+OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(COOKIES))
 
-def api(base, path):
-    with urllib.request.urlopen(base + path, timeout=60) as r:
+
+def api(base, path, data=None):
+    req = urllib.request.Request(base + path, data=data, method="POST" if data is not None else "GET")
+    req.add_header("Content-Type", "application/json")
+    if data is not None:
+        req.add_header("X-KR-Client", "1")
+    with OPENER.open(req, timeout=60) as r:
         return json.loads(r.read().decode())
+
+
+def login(base):
+    body = json.dumps({"user": os.environ.get("KR_TEST_USER", ""),
+                      "pass": os.environ.get("KR_TEST_PASS", "")}).encode()
+    api(base, "/api/login", body)
+
 
 
 def main():
@@ -22,6 +38,10 @@ def main():
     base = args.url.rstrip("/")
     ok = True
     created = []
+    try:
+        login(base)
+    except Exception as exc:
+        print("登录失败：", exc)
 
     def check(cond, msg):
         nonlocal ok
@@ -39,6 +59,12 @@ def main():
         pg.on("pageerror", lambda e: errs.append(str(e)))
         pg.goto(base + "/", wait_until="networkidle")
         pg.wait_for_timeout(1500)
+        # 平台有登录页，先登录
+        if "/login" in pg.url:
+            pg.fill("#user", os.environ.get("KR_TEST_USER", ""))
+            pg.fill("#pass", os.environ.get("KR_TEST_PASS", ""))
+            pg.click("#submitBtn")
+            pg.wait_for_timeout(2500)
         pg.click('.sw[data-clue="image"]')
         pg.wait_for_timeout(400)
         pg.set_input_files("#eventFile", paths)
@@ -95,6 +121,14 @@ def main():
         print("== 提交 ==")
         before_ids = {e.get("id") for e in (api(base, "/api/events").get("events") or [])}
         pg.click("#createEventBtn")
+        # 新流程：调查前会弹「确认关键词」，确认后才开始调查
+        try:
+            pg.wait_for_selector("#kwcOk", timeout=240000)
+            pg.wait_for_timeout(500)
+            check(pg.is_visible("#kwcOk"), "调查前弹出关键词确认框")
+            pg.click("#kwcOk")
+        except Exception:
+            print("   （没有弹出确认框，继续）")
         fresh = []
         for _ in range(40):
             pg.wait_for_timeout(5000)
@@ -117,9 +151,7 @@ def main():
 
     for eid in created:
         try:
-            req = urllib.request.Request(base + "/api/events/" + eid + "/delete", data=b"{}",
-                                         headers={"Content-Type": "application/json"}, method="POST")
-            urllib.request.urlopen(req, timeout=30).read()
+            api(base, "/api/events/" + eid + "/delete", b"{}")
             print("   已清理测试事件", eid)
         except Exception as exc:
             print("   清理失败", eid, exc)
