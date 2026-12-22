@@ -155,6 +155,7 @@ function hitCard(h, idx) {
     '<a class="title" href="' + esc(h.url) + '" target="_blank" rel="noopener">' + esc(h.title) + "</a>" +
     (h.snippet ? '<div class="snip">' + esc(h.snippet) + "</div>" : "") +
     (h.matched && h.matched.length ? '<div class="match">匹配：' + esc(h.matched.join("、")) + "</div>" : "") +
+    (h.query ? '<div class="match via">检索词：' + esc(h.query) + "</div>" : "") +
     '<div class="foot">' +
     '<button class="mini" data-act="sum">读页面</button>' +
     '<button class="mini" data-act="fav">收藏</button>' +
@@ -558,13 +559,17 @@ function popup(n) {
   } catch (e) { /* 忽略 */ }
 }
 
+let notifPrimed = false;
 async function pollNotifications() {
   try {
     const data = await api("/api/notifications?since=" + lastNotifTs);
     (data.items || []).forEach((n) => {
       if (n.created_at > lastNotifTs) lastNotifTs = Math.max(lastNotifTs, n.created_at);
+      // 首次打开页面只更新角标，不把历史通知一条条弹出来
+      if (!notifPrimed) return;
       popup(n);
     });
+    notifPrimed = true;
     setBadge(data.unread || 0);
     if (EV.list.length) loadEvents(true);
   } catch (e) { /* 忽略 */ }
@@ -899,6 +904,26 @@ $("#createEventBtn").addEventListener("click", async () => {
       if (EV.clueType === "text") {
         // 多行文字 = 多条线索，一次提交让平台自动分组
         const lines = payload.clue.split("\n").map((s) => s.trim()).filter(Boolean);
+        if (lines.length === 1) {
+          // 单条文字线索也先确认关键词：能改词、删词、把泛词改成主体词
+          try {
+            btn.textContent = "识别中…";
+            const pv = await api("/api/events/preview-text", {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ text: payload.clue }),
+            });
+            btn.textContent = "登记中…";
+            if ((pv.items || []).length) {
+              const res = await openKwConfirm(pv.items);
+              if (res) {
+                const cw = res["0"] || res[0];
+                if (cw && cw.length) payload.confirm = cw;
+              }
+            }
+          } catch (err) {
+            btn.textContent = "登记中…";
+          }
+        }
         if (lines.length > 1) {
           const fd = new FormData();
           fd.append("text", lines.join("\n"));
@@ -955,6 +980,7 @@ async function loadEvents(quiet) {
   const data = await api("/api/events");
   EV.list = data.events || [];
   EV.overview = data.overview || null;
+  EV.loaded = true;
   renderEventFilters();
   renderEventList();
   if (!quiet && EV.current) {
@@ -984,7 +1010,12 @@ function renderEventFilters() {
 function renderEventList() {
   const items = EV.list.filter((e) => EV.filter === "all" || e.status === EV.filter);
   const box = $("#evList");
-  if (!items.length) { box.innerHTML = '<div class="empty">这个状态下还没有事件</div>'; return; }
+  if (!items.length) {
+    // 数据还没回来之前别急着说"没有事件"——那一下闪烁最让人以为出错了
+    box.innerHTML = EV.loaded ? '<div class="empty">这个状态下还没有事件</div>'
+      : '<div class="empty">加载中…</div>';
+    return;
+  }
   box.innerHTML = items.map((e) => {
     const kws = (e.keywords || []).map((k) => (k.word || k)).slice(0, 4).join("、");
     const unread = e.status === "awaiting_action" && !e.read_at;
@@ -999,10 +1030,58 @@ function renderEventList() {
       "<span>" + timeCell(e.created_at) + "</span>" +
       (e.hit_count ? "<span>" + e.hit_count + " 条资料</span>" : "") +
       (kws ? "<span>· " + esc(kws) + "</span>" : "") +
-      "</div></div></div>";
+      "</div></div>" +
+      '<button class="mini ev-del" data-del="' + esc(e.id) + '" title="删除这个事件">删</button></div>';
   }).join("");
   box.querySelectorAll(".ev-item").forEach((el) =>
     el.addEventListener("click", () => selectEvent(el.dataset.eid)));
+  box.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    const ev = EV.list.find((x) => x.id === b.dataset.del);
+    await deleteEvent(b.dataset.del, (ev && ev.title) || "这个事件");
+  }));
+}
+
+/* 删除事件：删前确认，删完回列表 */
+async function deleteEvent(id, title) {
+  const ok = await confirmModal(
+    "删除事件",
+    "确定删除《" + esc(title) + "》吗？<br>事件和它的报告会一起删掉，历史里会留一条删除记录。",
+    "删除"
+  );
+  if (!ok) return;
+  try {
+    await api("/api/events/" + id + "/delete", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    });
+    toast("已删除事件");
+    EV.current = null;
+    if (location.hash.indexOf("#/events/") === 0) location.hash = "#/events";
+    await loadEvents();
+  } catch (err) {
+    toast("删除失败：" + err.message);
+  }
+}
+
+/* 通用二次确认弹窗 */
+function confirmModal(title, body, okText) {
+  return new Promise((resolve) => {
+    const old = document.querySelector(".modal");
+    if (old) old.remove();
+    const modal = document.createElement("div");
+    modal.className = "modal";
+    modal.innerHTML = '<div class="modal-box">' +
+      '<div class="acc-head" style="cursor:default"><span class="acc-caret">◈</span>' +
+      "<span class=\"acc-title\">" + esc(title) + "</span></div>" +
+      '<div class="muted">' + body + "</div>" +
+      '<div class="actions"><button class="btn primary" id="cfOk">' + esc(okText || "确定") + "</button>" +
+      '<button class="btn ghost" id="cfNo">取消</button></div></div>';
+    document.body.appendChild(modal);
+    const close = (v) => { modal.remove(); resolve(v); };
+    modal.querySelector("#cfOk").addEventListener("click", () => close(true));
+    modal.querySelector("#cfNo").addEventListener("click", () => close(false));
+    modal.addEventListener("click", (e) => { if (e.target === modal) close(false); });
+  });
 }
 
 let evPoll = null;
@@ -1128,9 +1207,10 @@ function renderEventDetail(ev) {
   } else if (hits.length) {
     const base = filterHits(hits);
     const list = EV.typeFilter === "all" ? base : base.filter((h) => h.type === EV.typeFilter);
-    const cap = EV.hitsExpanded ? list.length : 24;
+    const cap = EV.hitsExpanded ? list.length : 30;
     const shown = list.slice(0, cap);
-    html += accBlock("ev-hits", "调查资料", hits.length + " 条资料",
+    html += accBlock("ev-hits", "调查资料",
+      hits.length + " 条资料" + (list.length > cap ? "（先显示最相关的 " + cap + " 条）" : ""),
       '<div class="filter-row" id="evSrcRow"><span class="filter-cap">按渠道</span>' + sourceFilterRow(hits) + "</div>" +
       '<div class="filter-row" id="evTypeRow"><span class="filter-cap">按类型</span>' + typeFilterRow(hits, groups, EV.typeFilter) + "</div>" +
       '<div class="filter-bar">' +
@@ -1169,6 +1249,7 @@ function renderEventDetail(ev) {
   }
   html += '<button class="btn ghost" data-ea="rerun">重新调查</button>';
   html += '<a class="btn ghost" href="/api/events/' + esc(ev.id) + '/report.md" target="_blank">导出报告</a>';
+  html += '<button class="btn ghost danger" data-del-ev="1">删除这个事件</button>';
   html += "</div>";
 
   box.innerHTML = html;
@@ -1298,6 +1379,9 @@ function renderEventDetail(ev) {
       renderEventDetail(EV.current);
     }));
   }
+  box.querySelectorAll("[data-del-ev]").forEach((el) => el.addEventListener("click", async () => {
+    await deleteEvent(ev.id, ev.title || "这个事件");
+  }));
   box.querySelectorAll("[data-rel]").forEach((el) => el.addEventListener("click", () => {
     const rid = el.dataset.rel;
     if (rid) selectEvent(rid);
@@ -1729,9 +1813,14 @@ async function loadHistory(more) {
   const tasks = data.tasks || [];
   const ledger = data.events || [];
   let html = "";
-  // 事件台账：所有事件（含已结案/已忽略），删了也会留档
-  html += '<div class="card-head sub-head"><h2>事件台账</h2><span class="hint">' + ledger.length + " 个事件</span></div>";
-  html += ledger.length ? ledger.map((e) => {
+  // 事件台账：所有事件（含已结案/已忽略），删了也会留档；搜索时一起过滤
+  const lq = (EV.histQ || "").trim().toLowerCase();
+  const ledgerShown = lq
+    ? ledger.filter((e) => ((e.title || "") + " " + (e.detail || "")).toLowerCase().indexOf(lq) >= 0)
+    : ledger;
+  html += '<div class="card-head sub-head"><h2>事件台账</h2><span class="hint">' + ledgerShown.length +
+    (lq ? " / " + ledger.length : "") + " 个事件</span></div>";
+  html += ledgerShown.length ? ledgerShown.map((e) => {
       const st = (e.detail || "").split(" · ")[0];
       const times = "创建 " + timeCell(e.created_at) + " · 更新 " + timeCell(e.updated_at) +
         (e.viewed_at ? " · 查看 " + timeCell(e.viewed_at) : "");
@@ -1740,7 +1829,7 @@ async function loadHistory(more) {
         '<div class="hist-time">' + times + "</div></div>" +
         (e.event_id ? '<button class="mini" data-hv-event="' + esc(e.event_id) + '">打开</button>' : "") +
         "</div>";
-    }).join("") : '<div class="empty">还没有事件</div>';
+    }).join("") : '<div class="empty">' + (lq ? "没有符合条件的事件，换个词再搜搜" : "还没有事件") + "</div>";
   // 活动记录：读过页面、改过关键词、结案、删除事件都记在这里
   const shown = EV.histEntries || [];
   const hq = (EV.histQ || "").trim();

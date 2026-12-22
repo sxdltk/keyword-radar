@@ -5,12 +5,24 @@ function openKwConfirm(items) {
     if (old) old.remove();
     const state = {};
     (items || []).forEach((it) => {
-      state[it.index] = (it.keywords || []).map((k) => ({ word: k.word, low: !!k.low }));
+      state[it.index] = (it.keywords || []).map((k) => ({
+        word: k.word, low: !!k.low, role: k.role || "",
+      }));
     });
     const modal = document.createElement("div");
     modal.className = "modal";
     const box = document.createElement("div");
     box.className = "modal-box";
+
+    function roleTag(k) {
+      if (k.role === "work" || k.role === "subject") {
+        return '<span class="tag-sub">主体</span>';
+      }
+      if (k.role === "intent") {
+        return '<span class="tag-int">意图</span>';
+      }
+      return "";
+    }
 
     function chipRow(idx) {
       const ws = state[idx] || [];
@@ -18,6 +30,7 @@ function openKwConfirm(items) {
       return ws.map((k, i) =>
         '<span class="chip' + (k.low ? " low" : "") + '" title="' +
         (k.low ? "识别把握不大，多半是认错字，建议核对" : "") + '">' + esc(k.word) +
+        roleTag(k) +
         '<span class="x" data-i="' + i + '">✕</span></span>').join("");
     }
 
@@ -34,7 +47,10 @@ function openKwConfirm(items) {
 
     let html = '<div class="acc-head" style="cursor:default"><span class="acc-caret">◈</span>' +
       '<span class="acc-title">确认关键词</span></div>';
-    html += '<div class="muted">黄色的是识别把握不大、多半认错字的词。改掉或删掉再调查；没问题就直接确认。</div>';
+    html += '<div class="muted">黄色的是识别把握不大、多半认错字的词；'
+      + '<b>主体</b>是用户真正要找的东西（片名 / 产品名 / 专名），'
+      + '<b>意图</b>只是"想干什么"（安装 / 在线观看这类），不会拿去单独搜索。'
+      + '改掉或删掉再调查；没问题就直接确认。</div>';
     (items || []).forEach((it) => {
       html += '<div class="confirm-item"><div class="confirm-n">' + esc(it.name) + "</div>" +
         '<div class="chips" data-ci="' + it.index + '">' + chipRow(it.index) + "</div>" +
