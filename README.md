@@ -39,6 +39,21 @@ docker run --rm -p 8848:8848 -v "$PWD/data:/app/data" keyword-radar
 ---
 ---
 
+## 登录保护（公网部署必开）
+
+平台自带**网页登录页 + 签名会话 Cookie**：
+
+- 没登录访问首页 → 跳到 `/login?next=...`，登录后回原页面；
+- 没登录调 `/api/*` → 直接 `401 {"error":"请先登录"}`；
+- 写操作还要求自定义头 `X-KR-Client: 1`（防跨站提交）；
+- 账号密码来自环境变量 `KR_AUTH_USER` / `KR_AUTH_PASS`，**只写主机上的 `.kr-auth` 文件**，
+  不进 Git、不进日志；改密码后旧会话立刻失效；
+- 给脚本用可以再设 `KR_AUTH_TOKEN`，请求头带 `X-Auth-Token: <令牌>`。
+
+设置方法见 `DEPLOY.md`（口令只落在那台机器上）。
+
+---
+
 ## 本地服务器部署（Debian / Ubuntu + systemd）
 
 给 512 MB ~ 1 GB 的小机器准备的一键安装包：自动按内存选模式、装依赖、写 systemd 常驻、生成访问口令。
@@ -120,6 +135,8 @@ sudo bash deploy/install.sh
    - *截图*：拖拽 / 点击 / 直接 `Ctrl+V` 粘贴，平台自动 OCR 出关键词；
    - *链接*：平台先读这个页面，抓住其中的技术线索再展开检索。
    可选优先级、限定渠道、追加检索要求（`site:github.com xxx`、`@github 源码`）。
+   截图会先跑一遍 OCR，**调查前弹出「确认关键词」框**：识别把握不大的词标成黄色，
+   改掉或删掉再调查（OCR 结果按图片哈希缓存，不会重复识别）。
 2. **平台自动调查** —— 事件状态变成「调查中」，进度条实时推进；
    并行检索 17 个渠道 → 去重 → 按「相关度 + 热度 + 意图」排序 → 自动归类。
 3. **报告送达** —— 调查完成后事件转为「**待我处理**」，报告进入收件箱：
@@ -223,8 +240,11 @@ sudo bash deploy/install.sh
 
 ## 搜集台（一次性检索）
 
-不想走事件流程时，用「搜集台」直接丢一张图或一段话 → 抽关键词 → 立刻并发检索，
+不想走事件流程时，用「搜集台」直接丢一张图、一段话或一个链接 → 抽关键词 → 立刻并发检索，
 结果可按类型筛选、读页面摘要、收藏，并导出 Markdown / JSON / 独立 HTML 报告。
+
+界面地址支持 hash 路由，刷新和后退都能回到原来那个页面/事件：
+`#/events`、`#/events/<事件ID>`、`#/collect`、`#/history`、`#/favorites`、`#/settings`。
 
 ---
 
@@ -324,6 +344,8 @@ keyword-radar/
 | --- | --- | --- |
 | POST | `/api/events` | 登记事件（JSON 或 multipart 截图），立即开始调查；multipart 可带 `tags`（本图指定词）|
 | GET | `/api/keywords/suggestions` | 历史关键词推荐（按使用次数排序，供上传时选词） |
+| POST | `/api/events/preview` | 上传后先识别一遍给人确认关键词（低置信的词会标出来），不建事件 |
+| POST | `/api/login` · `/api/logout` · `GET /api/session` | 登录 / 退出 / 查询当前会话 |
 | POST | `/api/events/batch` | 批量登记（multipart 同名多图 `image`），自动分组 + 组间双向引用；multipart 可带 `tags`（按图序号指定词）与 `group_tags`（整组指定词）|
 | GET | `/api/events/{id}/images` | 事件配图清单 |
 | GET | `/api/events/{id}/image/{n}` | 事件第 n 张线索截图 |

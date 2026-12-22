@@ -15,9 +15,22 @@ instabox-port unpublish 8848                             # 直接下线
 ```
 
 > ⚠️ 公网暴露期间请务必注意：
-> 平台没有登录页，任何拿到地址的人都能创建事件、读取历史报告、导出数据。
-> 想保留公开访问但加一道门，就用应用自身的口令（在 `.kr-env` 里设
-> `KR_AUTH_USER` / `KR_AUTH_PASS` 或 `KR_AUTH_TOKEN`，然后重启守护进程）。
+> 平台**自带登录页**（网页登录 + 签名会话 Cookie）：没登录访问首页会跳到 `/login`，
+> 调 API 直接返回 401，事件、截图、OCR 文本、历史都拿不到。
+> 账号密码只写在本机 `.kr-auth` 文件里（已加入 .gitignore，不入库、不进日志）：
+>
+> ```bash
+> # 在这台机器上设置 / 改口令（只写主机文件）
+> cat > /data/workspace/keyword-radar/.kr-auth <<'EOF'
+> export KR_AUTH_USER="${KR_AUTH_USER:-你的账号}"
+> export KR_AUTH_PASS="${KR_AUTH_PASS:-你的密码}"
+> EOF
+> chmod 600 /data/workspace/keyword-radar/.kr-auth
+> pkill -f "run[.]py"      # 两个实例的守护脚本会自动把服务拉起来
+> ```
+>
+> 改完口令后旧会话立即全部失效。给脚本用（不开浏览器）可以再设 `KR_AUTH_TOKEN`，
+> 请求头带 `X-Auth-Token: <令牌>`。
 >
 > 令牌只保存在本机 `DEPLOY.local.md`，**不入库**；2026-12-09 之前有一版令牌曾出现在公开仓库里，
 > 已轮换作废（实测旧令牌返回 403）。
