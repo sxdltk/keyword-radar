@@ -1664,29 +1664,31 @@ async function loadSettings() {
   const llm = s.llm || {};
   $("#llmEnabled").checked = !!llm.enabled;
   $("#llmBase").value = llm.base_url || "";
-  $("#llmKey").placeholder = llm.has_key ? "已保存（留空则不修改）" : "填入 API Key";
+  $("#llmKey").placeholder = llm.has_key ? "已配置，留空不修改" : "填入 API Key";
   $("#llmChat").value = llm.chat_model || "";
   $("#llmVision").value = llm.vision_model || "";
   $("#ocrLang").value = s.ocr_lang || "chi_sim+eng";
-  $("#ghToken").placeholder = s.github_token ? "已保存（留空则不修改）" : "ghp_xxx";
+  $("#ghToken").placeholder = s.has_github_token ? "已配置，留空不修改" : "ghp_xxx";
   $("#perSource").value = s.per_source_limit || 8;
   $("#resultLimit").value = s.result_limit || 120;
   $("#maxKw").value = s.max_keywords || 12;
   const nt = await api("/api/settings/notify");
   const chans = nt.channels || ["inbox"];
   Array.from($("#ntChannels").options).forEach((o) => { o.selected = chans.indexOf(o.value) >= 0; });
-  $("#ntWebhook").value = nt.webhook_url || "";
+  // 密钥类字段：接口永远不回显原文，这里也不回填，只用占位符说明状态
+  $("#ntWebhook").value = "";
+  $("#ntWebhook").placeholder = nt.has_webhook ? "已配置，留空不修改" : "https://open.feishu.cn/open-apis/bot/v2/hook/xxx";
   $("#ntTemplate").value = nt.webhook_template || "";
   const em = nt.email || {};
   $("#ntSmtpHost").value = em.host || "";
   $("#ntSmtpPort").value = em.port || "";
   $("#ntSmtpUser").value = em.user || "";
-  $("#ntSmtpPass").placeholder = em.password ? "已保存（留空则不修改）" : "";
+  $("#ntSmtpPass").placeholder = em.has_password ? "已配置，留空不修改" : "";
   $("#ntSmtpFrom").value = em.from || "";
   $("#ntSmtpTo").value = em.to || "";
-  // 链接推送（地址是密钥，接口只回显脱敏串）
-  $("#lwUrl").value = nt.link_webhook_url || "";
-  $("#lwUrl").placeholder = nt.has_link_webhook ? "已保存（脱敏显示，填新值可覆盖）" : "https://webhook.example.com/simple/xxxx";
+  // 链接推送（地址是密钥，接口不回显原文，也不回填）
+  $("#lwUrl").value = "";
+  $("#lwUrl").placeholder = nt.has_link_webhook ? "已配置，留空不修改" : "https://webhook.example.com/simple/xxxx";
   $("#lwFormat").value = nt.link_webhook_format || "json";
   $("#lwMode").value = nt.link_webhook_mode || "best";
   $("#lwLimit").value = nt.link_webhook_limit || 5;
@@ -1705,7 +1707,10 @@ $("#saveNotify").addEventListener("click", async () => {
   };
   const pass = $("#ntSmtpPass").value.trim();
   if (pass) em.password = pass;
-  const patch = { channels: chans, webhook_url: $("#ntWebhook").value.trim(), webhook_template: $("#ntTemplate").value.trim(), email: em };
+  const patch = { channels: chans, webhook_template: $("#ntTemplate").value.trim(), email: em };
+  // 留空 = 不修改已配置的地址；填了新值才覆盖
+  const hook = $("#ntWebhook").value.trim();
+  if (hook) patch.webhook_url = hook;
   try {
     await api("/api/settings/notify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
     $("#notifyHint").textContent = "已保存";
@@ -1726,11 +1731,13 @@ $("#testNotify").addEventListener("click", async () => {
 /* 链接推送 / 站点 Cookie */
 $("#saveLinkWebhook").addEventListener("click", async () => {
   const patch = {
-    link_webhook_url: $("#lwUrl").value.trim(),
     link_webhook_format: $("#lwFormat").value,
     link_webhook_mode: $("#lwMode").value,
     link_webhook_limit: Number($("#lwLimit").value) || 5,
   };
+  // 留空 = 不修改已配置的地址；填了新值才覆盖
+  const lw = $("#lwUrl").value.trim();
+  if (lw) patch.link_webhook_url = lw;
   try {
     await api("/api/settings/notify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
     $("#lwHint").textContent = "已保存";

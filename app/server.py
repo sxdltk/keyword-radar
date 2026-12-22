@@ -100,18 +100,37 @@ def first_part(parts: dict, *names: str) -> dict:
     return {}
 
 
+def _redact_settings(s: dict) -> dict:
+    """设置回显：密钥类字段永远不回显原文，也不回显尾号，只给"是否已配置"。
+
+    接口一旦把密钥原文吐出去，浏览器历史、代理日志、抓包工具就都留了一份。
+    """
+    out = dict(s or {})
+    llm = dict(out.get("llm") or {})
+    llm["has_key"] = bool(llm.get("api_key"))
+    llm["api_key"] = ""
+    out["llm"] = llm
+    out["has_github_token"] = bool(out.get("github_token"))
+    out["github_token"] = ""
+    cookies = out.get("site_cookies") or {}
+    out["site_cookies"] = {str(k): bool(v) for k, v in cookies.items()} if isinstance(cookies, dict) else {}
+    return out
+
+
 def _mask_notify(conf: dict) -> dict:
-    """通知配置回显时把链接推送地址脱敏。
+    """通知配置回显：地址与密码都是密钥，只给"是否已配置"，不给原文也不给尾号。
 
     推送地址本身就是一段密钥（谁拿到谁就能往里推），公网实例上不能明文回显。
     """
     out = dict(conf or {})
-    url = str(out.get("link_webhook_url") or "")
-    if url:
-        out["link_webhook_url"] = ("*" * 10 + url[-6:]) if len(url) > 12 else "*" * len(url)
-        out["has_link_webhook"] = True
-    else:
-        out["has_link_webhook"] = False
+    out["has_link_webhook"] = bool(out.get("link_webhook_url"))
+    out["link_webhook_url"] = ""
+    out["has_webhook"] = bool(out.get("webhook_url"))
+    out["webhook_url"] = ""
+    email = dict(out.get("email") or {})
+    email["has_password"] = bool(email.get("password"))
+    email["password"] = ""
+    out["email"] = email
     return out
 
 
@@ -409,20 +428,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"sources": provider_meta()})
                 return
             if path == "/api/settings":
-                s = get_settings()
-                # 站点 Cookie 是登录凭据，只回显"哪些域名配了"
-                cookies = s.get("site_cookies") or {}
-                s["site_cookies"] = {str(k): bool(v) for k, v in cookies.items()} if isinstance(cookies, dict) else {}
-                llm = dict(s.get("llm") or {})
-                key = llm.get("api_key") or ""
-                llm["api_key"] = ("*" * 4 + key[-4:]) if key else ""
-                llm["has_key"] = bool(key)
-                s["llm"] = llm
-                # GitHub Token 同样不外泄：只回显是否已配置
-                gh = str(s.get("github_token") or "")
-                s["github_token"] = ("*" * 4 + gh[-4:]) if gh else ""
-                s["has_github_token"] = bool(gh)
-                self._json(s)
+                # 密钥一律不回显（原文与尾号都不给），只给是否已配置
+                self._json(_redact_settings(get_settings()))
                 return
             if path == "/api/history":
                 # 活动记录（细粒度）+ 事件台账（所有事件，含已结案的）
@@ -870,10 +877,22 @@ class Handler(BaseHTTPRequestHandler):
                 data = self._json_body()
                 data = dict(data or {})
                 cur = notify_mod.channels()
-                # 脱敏串表示"保持原样"，空串表示"清掉"
-                incoming = str(data.get("link_webhook_url") or "")
-                if incoming.startswith("*"):
-                    data["link_webhook_url"] = cur.get("link_webhook_url") or ""
+                # 密钥字段：留空 = 不改；"__clear__" = 明确清空
+                for _key in ("webhook_url", "link_webhook_url"):
+                    _val = str(data.get(_key) or "").strip()
+                    if _val == "__clear__":
+                        data[_key] = ""
+                    elif not _val:
+                        data[_key] = cur.get(_key) or ""
+                _cin = dict(data.get("email") or {})
+                _email = dict(cur.get("email") or {})
+                _pwd = str(_cin.get("password") or "").strip()
+                _email.update({k: v for k, v in _cin.items() if k != "password"})
+                if _pwd == "__clear__":
+                    _email["password"] = ""
+                elif not _pwd:
+                    _email["password"] = cur.get("email", {}).get("password") or ""
+                data["email"] = _email
                 self._json(_mask_notify(notify_mod.save_channels(data)))
                 return
 
@@ -942,16 +961,26 @@ class Handler(BaseHTTPRequestHandler):
                 data = dict(data or {})
                 if "site_cookies" in data:
                     data["site_cookies"] = _merge_site_cookies(data.get("site_cookies"))
+                cur = get_settings()
+                # 密钥字段留空 = 不修改；"__clear__" = 明确清空
+                # llm 整块按合并处理，免得只改一个字段把别的配置冲掉
+                llm = data.get("llm")
+                if isinstance(llm, dict):
+                    merged = dict(cur.get("llm") or {})
+                    merged.update(llm)
+                    _k = str(merged.get("api_key") or "").strip()
+                    if _k == "__clear__":
+                        merged["api_key"] = ""
+                    elif not _k:
+                        merged["api_key"] = (cur.get("llm") or {}).get("api_key") or ""
+                    data["llm"] = merged
+                _gt = str(data.get("github_token") or "").strip()
+                if _gt == "__clear__":
+                    data["github_token"] = ""
+                elif not _gt:
+                    data["github_token"] = cur.get("github_token") or ""
                 saved = save_settings(data)
-                llm = dict(saved.get("llm") or {})
-                key = llm.get("api_key") or ""
-                llm["api_key"] = ("*" * 4 + key[-4:]) if key else ""
-                llm["has_key"] = bool(key)
-                saved["llm"] = llm
-                gh = str(saved.get("github_token") or "")
-                saved["github_token"] = ("*" * 4 + gh[-4:]) if gh else ""
-                saved["has_github_token"] = bool(gh)
-                self._json(saved)
+                self._json(_redact_settings(saved))
                 return
 
             if path == "/api/task/delete":

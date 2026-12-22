@@ -257,7 +257,7 @@
     </div>
     <div class="card">
       <div class="card-head"><h2>站点 Cookie（登录后才能读的站点）</h2></div>
-      <p class="muted">恩山无线、吾爱破解这类站点，部分内容要登录才看得到。把浏览器里复制的 Cookie 粘到对应域名下，"读页面"就会带上它。Cookie 只存在本机数据库，不进 Git、不外发。</p>
+      <p class="muted">恩山无线、吾爱破解这类站点，部分内容要登录才看得到。把浏览器里复制的 Cookie 粘到对应域名下，"读页面"就会带上它。<br><b>存在哪：</b>写进这台服务器的 SQLite 数据库（和你的事件、报告放在一起），只在这台机器上。<b>谁能取到：</b>只有登录了这个平台的人（登录后才能打开设置页）；接口不会回显原文，页面也只显示"已配置"。<b>不进 Git、不外发</b>给第三方。</p>
       <div class="form-grid">
         <label class="field"><span>域名</span><input id="ckDomain" placeholder="right.com.cn"></label>
         <label class="field"><span>Cookie（name=value; name2=value2）</span><input id="ckValue" type="password" placeholder="从浏览器开发者工具复制"></label>
