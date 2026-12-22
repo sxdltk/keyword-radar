@@ -35,16 +35,10 @@ STOP_ZH = set(
     "的 了 和 是 就 都 而 及 与 着 或 一个 没有 我们 你们 他们 这个 那个 什么 怎么 如何 为什么 可以 这样 因为 所以 但是 如果 需要 使用 进行 通过 已经 还有 一些 可能 应该 一直 就是 不是 我 你 他 她 它 们 个 种 些 上 下 中 内 外 时 后 前 里 边 对 把 被 让 从 到 给 很 最 更 太 又 再 才 只 还 也 等 呢 吗 吧 啊 呀 有 在 会 来 去 说 做 想 看 新 老 大家 现在 目前 这里 那里 时候 方式 问题 情况 内容 关于 以及 并且 或者 比如 例如 然后 最后 由于 因此 一直 更多 最好 不能 一定 自己 别人 它们 之间 以上 以下 其中 一种 出来 起来 下去 过来 的话 而已 看看 帮忙 请问 谢谢 导致 使得 具有 提供 支持 包括 相关 成为 进行 通过 使用 已经 还是 一部分 同时 另外 此外 因此 然而 我要 我们 咱们 想要 希望 麻烦 能不能 是不是 怎么办 如何解决 咋办".split()
 )
 
-STOP_EN = set(
-    "the a an and or of to in for on with is are was were be been being this that these those it its as at by from not no but if then than so such can could would should will shall may might must have has had do does did how what why when where which who whom i you he she they we me my your his her our their us them use used using get got make made new all any some other more most very much many few own same too only also just like back even still way thing things".split()
-)
+STOP_EN = content_mod.STOP_EN
 
 # 泛用词：出现再多也不该成为检索关键词，只给很低的权重
-GENERIC_EN = set(
-    "api app apps var www com org net io web site page info null none true false nan def class return print import self str int bool dict list obj object config configuration environment env local global default example demo hello world foo bar baz ok yes data value values type types name names user users file files main index number string second seconds minute minutes hour hours day days line lines call calls last next code codes recent module modules server servers container containers service services exit exits root home ok error errors "
-    "request response client address port host header body payload status message result example sample setting option system device state table column row field item key debug trace warning fatal panic cause reason detail context major minor patch release project package library function method variable parameter argument command script program instance operation process task job queue memory cpu disk network internet website link image photo folder directory path text size time date today now done success successful first prev right wrong each every both allow need must should would could will shall may might have has had does doing being been comes make take give see look want like well yet already always often sometimes usually really quite very more most less least enough another others "
-    "response responses request requests client clients header headers payload payload".split()
-)
+GENERIC_EN = content_mod.GENERIC_EN
 
 TECH_HINTS = {
     "docker", "kubernetes", "k8s", "nginx", "redis", "mysql", "postgres", "postgresql", "mongodb", "elasticsearch",
@@ -67,6 +61,20 @@ TECH_HINTS = {
     "arduino-ide", "postgresql15", "mysql8", "redis7", "nginx1", "kafka3",
 }
 
+def is_generic_word(word: str) -> bool:
+    """泛词 / 动词：只当意图信号，禁止单独拿去检索。
+
+    中文泛词表在 content 模块里（那边也要用），英文泛词在这里。
+    """
+    t = (word or "").strip()
+    if not t:
+        return True
+    low = t.lower()
+    if low in GENERIC_EN:
+        return True
+    return content_mod.is_generic_word(t)
+
+
 # 只在单词层面降权（出现在短语里时保留，例如 "Connection refused"）
 WEAK_EN = set("connection connected connect name page content part number level line item bad good new old first last".split())
 
@@ -83,8 +91,13 @@ INTENT_PATTERNS = [
     ("comparison", r"对比|比较|选型|vs|versus|区别|哪个好|alternatives|替代"),
     ("api", r"api|接口|sdk|集成|integration|调用"),
     ("job", r"岗位|职位|任职|招聘|投递简历|简历投递|岗位职能|岗位职责|薪资待遇|福利待遇|求职"),
-    ("media", r"电影|剧集|电视剧|综艺|动漫|纪录片|解说|影视|在线观看|免费观看|全集|完整版|蓝光"),
-    ("resource", r"下载资源|网盘资源|磁力链接|磁力搜索|magnet:|ed2k|种子下载|资源片源|片源"),
+    ("media", r"电影|剧集|电视剧|综艺|动漫|纪录片|解说|影视|在线观看|免费观看|全集|完整版|蓝光|"
+               r"在线看|在哪看|哪里看|想看哪里|高清完整版|未删减|正版|追剧|片单|看片"),
+    ("resource", r"下载资源|网盘资源|磁力链接|磁力搜索|magnet:|ed2k|种子下载|资源片源|片源|"
+                 r"影视资源|资源下载|磁力|种子下载"),
+    ("bank", r"银行|信用卡|储蓄卡|借记卡|贷款|理财|存款|汇款|转账|支行|开户|还款|"
+             r"汇丰|hsbc|花旗|招商银行|工商银行|建设银行|中国银行"),
+    ("life", r"菜谱|食谱|做饭|旅游|景点|天气|减肥|健身|育儿|婚礼|签证|攻略|生活"),
 ]
 
 VERSION_RE = re.compile(r"^\d+(\.\d+){0,3}$")
@@ -118,6 +131,14 @@ def detect_intents(text: str) -> list:
     for name, pat in INTENT_PATTERNS:
         if re.search(pat, t, flags=re.I):
             hits.append(name)
+    # 「片名 + 下载/资源」是影视资源，不是软件安装
+    if re.search(r"电影|剧集|电视剧|影视|在线观看|全集|完整版|纪录片|动漫|综艺", t) and \
+            re.search(r"下载|资源|片源|网盘|磁力|种子", t):
+        if "resource" not in hits:
+            hits.append("resource")
+    # 银行 / 岗位 / 生活类不是"下载软件"，去掉 download 意图
+    if any(i in ("bank", "job", "life") for i in hits) and "download" in hits:
+        hits.remove("download")
     return hits
 
 
@@ -327,8 +348,8 @@ def _fallback_cn_ngrams(text: str, topn: int = 30) -> list:
         if c >= 2:
             scored.append((gram, 5000 + c * len(gram)))
         else:
-            # 只出现一次的片段：2 字最像词，越长越可能是碎片
-            scored.append((gram, {2: 2.0, 3: 1.6, 4: 1.3}.get(len(gram), 1.0)))
+            # 只出现一次的片段：3-4 字更可能是完整词（"局域网" 不是 "局域"）
+            scored.append((gram, {2: 1.5, 3: 1.9, 4: 1.7}.get(len(gram), 1.0)))
     scored.sort(key=lambda x: (-x[1], -len(x[0])))
     used = [False] * len(zh)
     out = []
@@ -376,19 +397,28 @@ def classify_keyword(term: str, context: str = "") -> str:
     return "term"
 
 
-def extract_keywords(text: str, topn: int = 16, noisy: bool = False) -> list:
+def extract_keywords(text: str, topn: int = 16, noisy: bool = False, subjects=None) -> list:
     """抽取关键词。
 
     noisy=True 表示文本来自 OCR（含识别噪声），此时会丢掉 "Sul"/"NE" 这类拉丁碎片；
     用户手打的文字不要传 noisy，保留原样。
+
+    subjects：已经识别好的主体词（片名 / 产品名 / 专名），给它们最高权重，
+    并跳过"分词碎片"过滤——「流浪地球2」被 jieba 切成 流浪/地球/2 是正常的，
+    它是一个完整的片名，不该当成碎片丢掉。
     """
     text = normalize(text or "")
     if not text.strip():
         return []
+    # 检索对象 ≠ 意图动作：先把"怎么安装/使用/在线观看"这类尾巴摘掉再分词，
+    # 否则 jieba 会把它们切成"库怎""线观"这种碎片混进关键词。
+    scan = content_mod.INTENT_TAIL_RE.sub(" ", text)
+    if not scan.strip():
+        scan = text
     scores: dict = {}
     display: dict = {}
 
-    tokens = _en_tokens(text)
+    tokens = _en_tokens(scan)
     if noisy:
         tokens = [t for t in tokens if not is_latin_noise(t)]
     freq = Counter(t.lower() for t in tokens)
@@ -410,7 +440,7 @@ def extract_keywords(text: str, topn: int = 16, noisy: bool = False) -> list:
             scores[display.get(tok, tok)] = scores.get(display.get(tok, tok), 0.0) + base
 
     # 英文短语（docker compose / bad gateway / connection refused）
-    for segment in SPLIT_RE.split(text):
+    for segment in SPLIT_RE.split(scan):
         toks = re.findall(r"[A-Za-z][A-Za-z0-9+#._-]{1,31}", segment)
         if noisy:
             # 噪声模式：短语里必须含有已知词，否则 "Sul GOs"、"wove Ovorviow" 这种会混进来
@@ -436,15 +466,16 @@ def extract_keywords(text: str, topn: int = 16, noisy: bool = False) -> list:
     if jieba_pair:
         jieba, jieba_analyse = jieba_pair
         try:
-            for word, weight in jieba_analyse.extract_tags(text, topK=80, withWeight=True):
+            for word, weight in jieba_analyse.extract_tags(scan, topK=80, withWeight=True):
                 if not word or not word.strip():
                     continue
                 w = float(weight)
                 if w <= 0.5:
                     continue
                 if word.isascii():
-                    # 纯英文词交给英文通道，jieba 只给很小权重，避免 api 之类通用词霸榜
-                    scores[word] = scores.get(word, 0.0) + 0.35 * min(w, 3.0)
+                    # 英文词跟中文一个量级：SyncPilot / requests 这类专名
+                    # 原来被压到 0.35 系数，直接被中文泛词淹掉
+                    scores[word] = scores.get(word, 0.0) + 1.7 * min(w, 3.0)
                 else:
                     scores[word] = scores.get(word, 0.0) + 3.0 * min(w, 8.0)
         except Exception:
@@ -452,7 +483,7 @@ def extract_keywords(text: str, topn: int = 16, noisy: bool = False) -> list:
         try:
             import jieba.posseg as pseg
 
-            for pair in pseg.cut(text):  # noqa: F821
+            for pair in pseg.cut(scan):  # noqa: F821
                 word, flag = pair.word, pair.flag
                 if len(word) < 2 or word.lower() in STOP_EN or word in STOP_ZH:
                     continue
@@ -466,7 +497,7 @@ def extract_keywords(text: str, topn: int = 16, noisy: bool = False) -> list:
         # 兜底分词（轻量模式）：原始权重跨度很大（内置常用词 10000+，n-gram 1~n），
         # 直接用会让"部署/教程"这类泛用中文词压过 Docker / FastAPI 等技术实体，
         # 这里压到与英文通道可比的量级，让中英混排文本的技术词也能排上来。
-        for gram, sc in _fallback_cn_ngrams(text):
+        for gram, sc in _fallback_cn_ngrams(scan):
             if sc >= 10000:
                 base = 2.6 + 0.10 * len(gram)
             else:
@@ -481,6 +512,26 @@ def extract_keywords(text: str, topn: int = 16, noisy: bool = False) -> list:
 
     for m in re.finditer(r"(?:^|\n)\s*[$#>]\s*([\w./-]{2,40})", text):
         scores[m.group(1)] = scores.get(m.group(1), 0.0) + 2.0
+
+    # 泛词 / 动词：只当意图信号，不许跟主体词抢检索位
+    for term in list(scores.keys()):
+        if is_generic_word(term):
+            scores[term] *= 0.22
+
+    # 主体词（片名 / 产品名 / 专名）：直接顶到最高分
+    subject_words = set()
+    for s in subjects or []:
+        w = str((s.get("word") if isinstance(s, dict) else s) or "").strip()
+        if not w:
+            continue
+        subject_words.add(w.lower())
+    if subject_words:
+        top = max(scores.values()) if scores else 1.0
+        for s in subjects or []:
+            w = str((s.get("word") if isinstance(s, dict) else s) or "").strip()
+            if not w:
+                continue
+            scores[w] = max(scores.get(w, 0.0), top * 1.35)
 
     for term in list(scores.keys()):
         scores[term] *= 0.75 + 0.45 * _position_weight(text, term)
@@ -498,6 +549,9 @@ def extract_keywords(text: str, topn: int = 16, noisy: bool = False) -> list:
             continue
         if OCR_NOISE_RE.match(t):
             continue
+        if content_mod.is_generic_fragment(t):
+            # 泛词被切碎的碎片（"线观""装在"）：留着只会污染关键词
+            continue
         if t in content_mod.UI_NOISE_ZH:
             # App 界面词（热点/直播/商城/全屏…）：出现再多也不是内容
             continue
@@ -509,8 +563,9 @@ def extract_keywords(text: str, topn: int = 16, noisy: bool = False) -> list:
         low = t.lower()
         if low in seen_lower:
             continue
-        if ZH_RANGE[0] <= t[:1] <= ZH_RANGE[1] and len(t) > 2:
+        if ZH_RANGE[0] <= t[:1] <= ZH_RANGE[1] and len(t) > 2 and low not in subject_words:
             # 分词碎片检测："找排查方" / "启动报" 这类切碎的候选直接丢弃
+            # （主体词除外：「流浪地球2」被切成 流浪/地球/2 是正常的）
             jieba_pair = _ensure_jieba()
             if jieba_pair:
                 try:
@@ -584,6 +639,8 @@ QUERY_MODIFIERS = {
     "job": ["教程", "入门"],
     "media": ["在线观看 完整版", "下载 资源"],
     "resource": ["下载 资源", "在线观看"],
+    "bank": ["官方 网点", "banking official site"],
+    "life": ["攻略 实用", "guide tips"],
 }
 DEFAULT_MODIFIERS = ["教程 入门", "github 源码"]
 

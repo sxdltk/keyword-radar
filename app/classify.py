@@ -41,6 +41,8 @@ INTENT_TYPE_BONUS = {
     "api": ("docs", "source_code"),
     "media": ("resource", "video"),
     "resource": ("resource", "video"),
+    "bank": ("web", "docs"),
+    "life": ("web", "discussion"),
 }
 
 
@@ -92,6 +94,32 @@ def classify(hit: dict, intents: list) -> str:
     return "web"
 
 
+# 主体角色：这些词命中说明结果真的在讲这件事
+SUBJECT_ROLES = ("work", "subject", "user", "channel", "series", "episode")
+
+# 泛词（意图信号）搜出来的结果降权
+GENERIC_QUERY_PENALTY = 0.5
+
+
+def _is_ascii_word(word: str) -> bool:
+    return bool(word) and all(ord(c) < 128 for c in word)
+
+
+def _word_hit(word: str, text: str) -> bool:
+    """整词匹配：英文词别靠子串误伤（"cat" 不该命中 "catalog"）。"""
+    if not word or not text:
+        return False
+    wl = word.lower()
+    if _is_ascii_word(word):
+        try:
+            pat = r"(?<![a-z0-9])" + re.escape(wl) + r"(?![a-z0-9])"
+            if re.search(pat, text):
+                return True
+        except Exception:
+            return wl in text
+    return wl in text
+
+
 def canonical_url(url: str) -> str:
     try:
         p = urlparse(url)
@@ -102,7 +130,17 @@ def canonical_url(url: str) -> str:
     return urlunparse((p.scheme or "https", host, path, "", "", ""))
 
 
+def _norm_title(t: str) -> str:
+    """标题归一：去掉标点空格，方便判"是不是同一条"。"""
+    return re.sub(r"[\s\-—_|｜·:：,，。.、!！?？【】\[\]()（）《》\"'’”“]+", "", (t or "")).lower()
+
+
 def dedupe(hits: list) -> list:
+    """去重：同一个 URL、或者标题几乎一样的，只留最相关的一条。
+
+    阈值从 0.93 放宽到 0.86——"猫鼠游戏"出现 6 次、"地球科普"出现 8 次，
+    这种近似标题以前能留下好几条，报告看起来就重复了。
+    """
     out = []
     by_url = {}
     for h in hits:
@@ -114,11 +152,20 @@ def dedupe(hits: list) -> list:
                 by_url[cu] = h
             continue
         title = (h.get("title") or "").strip()
+        nt = _norm_title(title)
         dup = False
         for prev in out:
-            if not title or not prev.get("title"):
+            ptitle = (prev.get("title") or "").strip()
+            if not title or not ptitle:
                 continue
-            if difflib.SequenceMatcher(None, title, prev["title"]).ratio() > 0.93:
+            pnorm = _norm_title(ptitle)
+            same = bool(nt) and bool(pnorm) and (nt == pnorm or nt in pnorm or pnorm in nt)
+            if not same:
+                try:
+                    same = difflib.SequenceMatcher(None, title, ptitle).ratio() > 0.86
+                except Exception:
+                    same = False
+            if same:
                 if (h.get("score") or 0) > (prev.get("score") or 0):
                     out[out.index(prev)] = h
                 dup = True
@@ -131,31 +178,62 @@ def dedupe(hits: list) -> list:
 
 
 def score_hit(hit: dict, keywords: list, intents: list, provider_weight: float) -> float:
-    blob = f"{hit.get('title','')} {hit.get('snippet','')}".lower()
+    """给一条结果打分：主体词命中 > 泛词命中，热度只作微调。"""
+    title = (hit.get("title") or "").lower()
+    snippet = (hit.get("snippet") or "").lower()
+    blob = title + " " + snippet
     score = 1.0 * provider_weight
     matched = []
+    subject_matched = []
     kw_weight = 0.0
-    for k in keywords:
-        word = (k.get("word") if isinstance(k, dict) else str(k)).strip()
+    for k in keywords or []:
+        word = (k.get("word") if isinstance(k, dict) else str(k) or "").strip()
         if not word:
             continue
-        wl = word.lower()
-        if wl in blob:
-            matched.append(word)
-            kw_weight += 1.4 * float(k.get("score", 0.5) if isinstance(k, dict) else 0.5)
-            if wl in (hit.get("title") or "").lower():
-                kw_weight += 0.8
+        role = (k.get("role") or "") if isinstance(k, dict) else ""
+        try:
+            wscore = float(k.get("score", 0.5)) if isinstance(k, dict) else 0.5
+        except Exception:
+            wscore = 0.5
+        in_title = _word_hit(word, title)
+        in_blob = in_title or _word_hit(word, blob)
+        if not in_blob:
+            continue
+        matched.append(word)
+        if role in SUBJECT_ROLES:
+            subject_matched.append(word)
+        base = (2.0 if in_title else 0.5) * wscore
+        if role in SUBJECT_ROLES:
+            base *= 1.5 if in_title else 1.2
+        elif role == "intent":
+            base *= 0.4
+        kw_weight += base
     score += kw_weight
-    score += min(float(hit.get("heat") or 0), 4.0) * 0.55
+    # 热度只作微调，不许盖过关键词命中
+    score += min(float(hit.get("heat") or 0), 4.0) * 0.15
     htype = hit.get("type") or "web"
     for it in intents or []:
         if htype in INTENT_TYPE_BONUS.get(it, ()):
-            score += 1.1
+            score += 0.8
             break
+    # 影视 / 资源意图：能直接打开的资源链接排前面
+    if any(i in ("media", "resource") for i in (intents or [])):
+        if htype == "resource" or (hit.get("meta") or {}).get("resource"):
+            score += 1.4
+    # 只靠泛词搜出来的结果降权
+    if hit.get("query_kind") == "intent":
+        score -= GENERIC_QUERY_PENALTY
     if hit.get("meta", {}).get("accepted"):
         score += 0.8
     if htype in ("deployment", "tutorial", "source_code"):
         score += 0.5
+    # URL 里就带主体词（github.com/xxx/syncpilot）：这页正是在讲它
+    url_low = (hit.get("url") or "").lower()
+    for w in subject_matched:
+        if _word_hit(w, url_low):
+            score += 0.8
+            break
     hit["matched"] = matched
+    hit["subject_matched"] = subject_matched
     hit["score"] = round(score, 4)
     return hit

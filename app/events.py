@@ -87,6 +87,12 @@ JOB_SOURCES = ("bilibili", "juejin", "csdn", "bing", "stackoverflow", "hackernew
 
 
 def auto_title(keywords: list, clue: str) -> str:
+    # 有主体词就用主体当标题（"requests" 比 "requests / Python / Python requests" 像话）
+    for k in keywords or []:
+        if isinstance(k, dict) and (k.get("role") or "") in ("subject", "work"):
+            w = str(k.get("word") or "").strip()
+            if w:
+                return w
     words = [(k.get("word") if isinstance(k, dict) else str(k)) for k in (keywords or [])]
     words = [w for w in words if w][:4]
     if words:
@@ -100,21 +106,225 @@ def extract_main_keywords(text: str, clue_type: str = "image", limit: int = 12) 
 
     截图里有 @账号 / 《片名》 这类可靠主体时，只要主要内容（用户要的是"图片讲什么"，
     不是"画面上所有字"）；识别不出可靠主体时才退回常规关键词，别把事件做成空壳。
+
+    手打的文字线索走另一条路：主体是片名 / 产品名 / 专名
+    （「流浪地球2 在线观看」→ 流浪地球2），泛词只当意图信号。
     """
     content = content_mod.detect_content(text)
     subjects = content_mod.subject_keywords(content.get("subjects") or [], limit=5)
     strong = content_mod.strong_subjects(content.get("subjects") or [])
-    flat = kw_mod.extract_keywords(text, topn=limit, noisy=(clue_type == "image"))
+    if clue_type != "image":
+        # 手打文字：按"片名 / 产品名 / 专名"规则找主体
+        ts = content_mod.detect_text_subject(text)
+        text_subjects = content_mod.subject_keywords(ts.get("subjects") or [], limit=4)
+        if text_subjects:
+            subjects = text_subjects
+            strong = ts.get("subjects") or []
+    flat = kw_mod.extract_keywords(
+        text, topn=limit, noisy=(clue_type == "image"),
+        subjects=subjects if subjects else None,
+    )
     if clue_type == "image" and len(strong) >= 2:
-        return content, subjects[:limit]
+        return content, _mark_intent_words(subjects[:limit])
+    subject_words = [str(k.get("word") or "") for k in subjects]
     seen = {k["word"].lower() for k in subjects}
     merged = list(subjects)
     for k in flat:
-        if k["word"].lower() in seen:
+        w = str(k.get("word") or "")
+        if w.lower() in seen:
             continue
-        seen.add(k["word"].lower())
+        # 主体词的碎片（"剪映特" 这种）不要留在关键词里
+        if any(sw and sw in w for sw in subject_words) and content_mod.CJK_RE.search(w):
+            continue
+        seen.add(w.lower())
         merged.append(k)
-    return content, merged[:limit]
+    # 语境词（Python 这种）：检索时跟主体词搭配，别单独当主体
+    if clue_type != "image":
+        try:
+            ctx = content_mod.detect_text_subject(text).get("context") or []
+        except Exception:
+            ctx = []
+        for c in ctx:
+            if c and c.lower() not in seen and len(c) <= 24:
+                seen.add(c.lower())
+                merged.append({"word": c, "score": 0.6, "weight": 0.6,
+                               "type": "term", "count": 1, "role": "context"})
+    return content, _mark_intent_words(merged[:limit])
+
+
+# 主体角色：这些词代表"用户真正要找的东西"
+SUBJECT_ROLE_NAMES = ("work", "subject", "user", "channel", "series", "episode")
+
+
+def _mark_intent_words(kws: list) -> list:
+    """泛词 / 动词只当意图信号：标成 intent，禁止单独拿去检索。
+
+    文件 / 传输 / 安装 / 在线 / 使用 / 公司 / 视频 这类词一旦单独拿去搜，
+    搜回来的全是"地球科普""流浪动物"，把真正的主体淹掉。
+    """
+    out = []
+    for k in kws or []:
+        kk = dict(k) if isinstance(k, dict) else {"word": str(k)}
+        w = str(kk.get("word") or "")
+        role = kk.get("role") or ""
+        if role not in SUBJECT_ROLE_NAMES and kw_mod.is_generic_word(w):
+            kk["role"] = "intent"
+            kk["intent"] = True
+            try:
+                kk["score"] = round(float(kk.get("score") or 0.5) * 0.5, 4)
+            except Exception:
+                kk["score"] = 0.3
+        out.append(kk)
+    return out
+
+
+def _rescope_keywords(ev: dict) -> list:
+    """按线索原文重新给关键词定性。
+
+    主体词（片名 / 产品名 / 英文专名）提到最前面并标 role=subject/work；
+    泛词标 role=intent，只当意图信号。老关键词一条不删，只是换位置和身份。
+    """
+    kws = list(ev.get("keywords") or [])
+    if not kws:
+        return []
+    clue = ev.get("clue") or ""
+    clue_type = ev.get("clue_type") or "text"
+    found = []
+    # 1) 手打线索里的主体（流浪地球2 / requests）
+    if clue_type == "text" and clue.strip():
+        try:
+            for s in (content_mod.detect_text_subject(clue).get("subjects") or []):
+                found.append((str(s.get("word") or ""), s.get("role") or "subject"))
+        except Exception:
+            pass
+    # 2) 英文专名（SyncPilot / FastAPI）：老关键词里出现过才提
+    #    平台名（GitHub / YouTube / PyPI）不算——它只说明"在哪找"
+    for k in kws:
+        w = str((k.get("word") if isinstance(k, dict) else k) or "").strip()
+        if len(w) >= 4 and w[:1].isupper() and any(c.isupper() for c in w[1:]):
+            if content_mod.is_platform_word(w):
+                continue
+            found.append((w, "subject"))
+    out = []
+    seen = set()
+    for w, role in found:
+        low = w.lower()
+        if not w or low in seen:
+            continue
+        seen.add(low)
+        out.append({"word": w, "score": 1.0, "weight": 1.0, "type": "concept",
+                    "count": 1, "role": role})
+    for k in kws:
+        kk = dict(k) if isinstance(k, dict) else {"word": str(k)}
+        w = str(kk.get("word") or "").strip()
+        if not w or w.lower() in seen:
+            continue
+        seen.add(w.lower())
+        role = kk.get("role") or ""
+        camel_like = len(w) >= 4 and w[:1].isupper() and any(c.isupper() for c in w[1:])
+        if role == "subject" and camel_like and content_mod.is_platform_word(w):
+            # 上一轮误把平台名（GitHub 之类）提成了主体，这里降回去
+            role = ""
+        if not role and kw_mod.is_generic_word(w):
+            role = "intent"
+            kk["intent"] = True
+        kk["role"] = role
+        try:
+            kk["score"] = float(kk.get("score") or 0.5)
+        except Exception:
+            kk["score"] = 0.5
+        out.append(kk)
+    # 主体 1.0，其余按原比例缩到 0.85 以下——免得老事件里"GitHub 100"跟主体平起平坐
+    rest = [k for k in out if (k.get("role") or "") not in ("subject", "work")]
+    if rest:
+        top_rest = max([float(k.get("score") or 0) for k in rest] or [0.0]) or 1.0
+        for k in rest:
+            k["score"] = round(float(k.get("score") or 0) / top_rest * 0.85, 4)
+    return out[:16]
+
+
+def _auto_title_for(ev: dict) -> str:
+    """老事件的标题多半是关键词拼的（"文件 / 传输 / SyncPilot"），换成主体更准。
+
+    只有"自动拼出来的"标题才动：标题里的每个词都还在关键词表里才算自动生成。
+    """
+    title = (ev.get("title") or "").strip()
+    if not title:
+        return ""
+    pool = {str((k.get("word") if isinstance(k, dict) else k) or "").strip().lower()
+            for k in (ev.get("keywords") or [])}
+    parts = [p.strip() for p in title.replace("·", "/").split("/") if p.strip()]
+    if not parts or not all(p.lower() in pool for p in parts):
+        return ""
+    # 标题里没有泛词就别动它（"办理 / 汇丰 / 实体 / 银行" 比 "HSBC" 信息量大）
+    if not any(kw_mod.is_generic_word(p) for p in parts):
+        return ""
+    text = (ev.get("ocr_text") or "") + "\n" + (ev.get("clue") or "")
+    # 截图：沿用"主要内容"的标题（发布者 · 作品）
+    try:
+        content_title = (content_mod.detect_content(text) or {}).get("title") or ""
+    except Exception:
+        content_title = ""
+    if content_title and content_title != title:
+        return content_title[:70]
+    # 文字线索：用主体词
+    for k in (ev.get("keywords") or []):
+        if isinstance(k, dict) and (k.get("role") or "") in ("subject", "work"):
+            w = str(k.get("word") or "").strip()
+            if w and w.lower() not in ("在线", "安装"):
+                return w[:70]
+    return ""
+
+
+def _confirmed_keywords(words: list, clue: str, clue_type: str, base: list = None) -> list:
+    """用户在确认框里定下的词：保留主体身份，泛词仍然只当意图信号。"""
+    roles = {}
+    for k in base or []:
+        if isinstance(k, dict) and k.get("role") and k.get("word"):
+            roles[str(k["word"]).lower()] = k.get("role")
+    if clue_type != "image" and (clue or "").strip():
+        try:
+            for s in (content_mod.detect_text_subject(clue).get("subjects") or []):
+                roles.setdefault(str(s.get("word") or "").lower(), s.get("role") or "subject")
+        except Exception:
+            pass
+    out = []
+    for w in words or []:
+        word = str(w or "").strip()
+        if not word:
+            continue
+        role = roles.get(word.lower(), "")
+        if not role and kw_mod.is_generic_word(word):
+            role = "intent"
+        k = {"word": word, "score": 1.0 if role else 0.8, "weight": 1.0 if role else 0.8,
+             "type": "concept", "count": 1}
+        if role:
+            k["role"] = role
+        out.append(k)
+    return out
+
+
+def preview_text(text: str) -> dict:
+    """文字线索的"调查前确认关键词"：把识别出的主体 / 关键词摆出来给用户改。"""
+    text = (text or "").strip()
+    if not text:
+        return {"items": []}
+    settings = get_settings()
+    limit = int(settings.get("max_keywords") or 12)
+    content, kws = extract_main_keywords(text, "text", limit)
+    intents = kw_mod.detect_intents(text)
+    if content.get("intent"):
+        intents = list(dict.fromkeys(list(intents) + [content["intent"]]))
+    return {
+        "items": [{
+            "index": 0,
+            "name": "文字线索",
+            "ocr_text": text[:1500],
+            "keywords": kws,
+            "title": content.get("title") or "",
+            "intents": intents,
+        }]
+    }
 
 
 def _extract(clue_type: str, clue: str, image_bytes: bytes = None) -> dict:
@@ -198,7 +408,9 @@ def create_from_clue(
     # 用户在确认框里定下的关键词：直接用确认结果
     confirmed = [str(t).strip() for t in (confirm or []) if str(t or "").strip()]
     if confirmed:
-        extracted["keywords"] = [{"word": w, "score": 0.9, "type": "term"} for w in confirmed]
+        extracted["keywords"] = _confirmed_keywords(
+            confirmed, clue, clue_type, extracted.get("keywords") or []
+        )
     user_words = [str(t).strip() for t in (tags or []) if str(t or "").strip()]
     if user_words:
         extracted["keywords"] = _merge_user_keywords(
@@ -434,8 +646,10 @@ def create_batch(
             "content_title": content.get("title") or "",
         })
     for j, t in enumerate(texts):
-        kws = kw_mod.extract_keywords(t, topn=limit)
+        content, kws = extract_main_keywords(t, "text", limit)
         intents = kw_mod.detect_intents(t)
+        if content.get("intent"):
+            intents = list(dict.fromkeys(list(intents) + [content["intent"]]))
         if job_mod.detect(t):
             intents = list(dict.fromkeys(list(intents) + ["job"]))
         items.append({
@@ -587,6 +801,47 @@ def _investigate(eid: str, custom: str = "", batch_mode: bool = False) -> None:
         update_event(eid, intents=intents)
         add_event_log(eid, "detected", "识别为岗位 JD，改用岗位评估流程")
 
+    # 按线索原文重新给关键词定性：主体词（片名 / 产品名 / 专名）提到前面，
+    # 泛词标成意图信号。只增不删——老关键词一条不丢，只是换个位置和身份。
+    rescoped = _rescope_keywords(ev)
+    if rescoped and rescoped != list(ev.get("keywords") or []):
+        update_event(eid, keywords=rescoped)
+        ev = get_event(eid) or ev
+        add_event_log(
+            eid, "updated",
+            "按线索原文重新定性关键词：%s" % "、".join(
+                str(k.get("word") or "") for k in rescoped[:6] if isinstance(k, dict)),
+        )
+    # 标题也是老关键词拼出来的（"文件 / 传输 / SyncPilot / 手机"），换成主体
+    new_title = _auto_title_for(ev)
+    if new_title and new_title != (ev.get("title") or ""):
+        update_event(eid, title=new_title)
+        ev = get_event(eid) or ev
+        add_event_log(eid, "updated", "标题更新：" + new_title)
+    # 意图重判：媒体 / 资源 / 银行 / 生活，决定查哪些渠道、给不给安装命令。
+    # 按线索原文重算，不是在老意图上叠加——老规则判出来的"资源"是过期垃圾，
+    # 会把 GitHub 这类渠道误挡掉，SyncPilot 就搜不到官方仓库了。
+    re_intents = kw_mod.detect_intents(clue_text)
+    content_intent = ""
+    try:
+        content_intent = (content_mod.detect_content(clue_text) or {}).get("intent") or ""
+    except Exception:
+        content_intent = ""
+    fresh = list(re_intents)
+    if content_intent and content_intent not in fresh:
+        fresh.append(content_intent)
+    if job_mod.detect(clue_text) and "job" not in fresh:
+        fresh.append("job")
+    if clue_text.strip():
+        new_intents = fresh
+    else:
+        new_intents = list(intents)
+    if new_intents != intents:
+        update_event(eid, intents=new_intents)
+        ev = get_event(eid) or ev
+        intents = new_intents
+        add_event_log(eid, "detected", "识别意图：" + ("、".join(new_intents) or "（无）"))
+
     def on_progress(progress: int, stage: str) -> None:
         update_event(eid, progress=progress, stage=stage)
 
@@ -605,7 +860,7 @@ def _investigate(eid: str, custom: str = "", batch_mode: bool = False) -> None:
                     keywords=ev.get("keywords") or [],
                     custom_text=custom,
                     sources=ev.get("sources") or [],
-                    intents=ev.get("intents") or [],
+                    intents=intents,
                     title=ev.get("title") or "",
                     on_progress=on_progress,
                     workers=workers,
@@ -714,7 +969,16 @@ def _media_digest(ev: dict, result: dict) -> tuple:
         lines.append("- 系列: " + roles["series"])
     if roles.get("genre"):
         lines.append("- 题材: " + roles["genre"])
+    counts = {}
+    for h in hits:
+        counts[h.get("type")] = counts.get(h.get("type"), 0) + 1
+    type_text = " / ".join(
+        "%s %d" % (label, counts.get(key, 0))
+        for key, label in (("resource", "影视资源"), ("video", "视频"), ("web", "网页"), ("docs", "文档"))
+        if counts.get(key)
+    ) or "无"
     lines.append("- 命中条数: %d" % len(hits))
+    lines.append("- 分布: " + type_text)
     lines.append("- 渠道: " + ", ".join((stats.get("per_source") or {}).keys()))
     lines.append("")
     queries = result.get("queries") or []
@@ -747,8 +1011,8 @@ def _media_digest(ev: dict, result: dict) -> tuple:
             lines.append("  - " + str(it["snippet"])[:150])
     lines.append("")
     digest = "\n".join(lines)
-    summary = "找到 %d 条相关结果，其中 %d 条是明确的资源链接（%d 个渠道）。" % (
-        len(hits), len(res_hits), len(stats.get("per_source") or {}))
+    summary = "找到 %d 条相关结果（%s），其中 %d 条是可直接打开的资源链接（%d 个渠道）。" % (
+        len(hits), type_text, len(res_hits), len(stats.get("per_source") or {}))
     top = [h.get("title") for h in (res_hits or hits)[:3]]
     if top:
         summary += " 重点：" + "；".join(str(t)[:40] for t in top)
@@ -776,7 +1040,8 @@ def build_digest(ev: dict, result: dict) -> tuple:
         "%s %d" % (label, counts.get(key, 0))
         for key, label in (
             ("deployment", "部署"), ("tutorial", "教程"), ("source_code", "源码"),
-            ("package", "软件包"), ("model", "模型"), ("video", "视频"), ("discussion", "问答"), ("web", "网页"),
+            ("package", "软件包"), ("model", "模型"), ("video", "视频"),
+            ("resource", "影视资源"), ("discussion", "问答"), ("web", "网页"),
         )
         if counts.get(key)
     ) or "无"
@@ -809,6 +1074,17 @@ def build_digest(ev: dict, result: dict) -> tuple:
                 continue
             note = "（%s）" % r.get("reason") if r.get("reason") else ""
             lines.append("- **" + str(r.get("title") or r.get("id") or "") + "**" + note)
+        lines.append("")
+    if hits:
+        # 最相关的排在最前面（报告开头就给结论，别让人翻到"源码"那一栏才看到）
+        lines.append("## 最相关的结果（前 10）")
+        lines.append("")
+        for it in hits[:10]:
+            extra = "  匹配：" + "、".join(it.get("matched") or []) if it.get("matched") else ""
+            lines.append("- [" + str(it.get("title")) + "](" + str(it.get("url")) + ")"
+                         + "  _(" + str(it.get("source")) + " · " + str(it.get("type_label") or "") + ")_" + extra)
+            if it.get("snippet"):
+                lines.append("  - " + str(it["snippet"])[:150])
         lines.append("")
     if software.get("installs"):
         lines.append("## 获取软件 / 安装命令")

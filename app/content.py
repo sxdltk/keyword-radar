@@ -128,6 +128,48 @@ def _credible(word: str, role: str = "") -> bool:
     return False
 
 
+# 平台名 / 开发工具名：看着像专名，其实是"在哪找"的泛词，不该当主体
+# （截图里常出现"GitHub 开源""下载"这类文字，把 GitHub 提成主体就把内容搜偏了）
+PLATFORM_WORDS = set(
+    "github gitlab gitee bitbucket youtube openai huggingface huggingface pypi npm dockerhub "
+    "jsdelivr vscode pycharm webstorm postman jira notion figma wordpress shopify aliyun "
+    "tencent alibaba baidu google apple microsoft amazon netflix spotify paypal alipay "
+    "wechat weixin douyin kuaishou zhihu bilibili xiaohongshu weibo taobao tmall jingdong "
+    "facebook instagram linkedin dropbox stackoverflow jupyter tensorflow pytorch numpy pandas"
+    .split()
+)
+
+
+def is_platform_word(word: str) -> bool:
+    """平台名 / 通用工具名：不当主体。"""
+    return (word or "").strip().lower() in PLATFORM_WORDS
+
+
+# 手打文字里的主体角色：这些角色下，英文专名（requests / redis）也算数
+SUBJECT_ROLES = ("subject", "work", "user", "channel", "series", "episode")
+
+
+def _credible_subject(word: str, role: str = "") -> bool:
+    """文字线索里的主体可不可信。
+
+    中文（>=2 字）直接信；英文专名在 subject/work 角色下也信——
+    「requests 库」「SyncPilot」「nginx」都是用户真正要找的东西，
+    而 OCR 碎片（Sul / NE / GS）本来就不该出现在手打文字里。
+    """
+    w = (word or "").strip()
+    if not w or _is_ui_noise(w):
+        return False
+    if len(CJK_RE.findall(w)) >= 2:
+        return True
+    if not w.isascii() or len(w) < 3:
+        return False
+    if w.lower() in KNOWN_LATIN:
+        return True
+    if role in ("subject", "work"):
+        return True
+    return False
+
+
 def detect_content(text: str) -> dict:
     """从文本里抽主要内容。
 
@@ -281,3 +323,163 @@ def subject_keywords(subjects: list, limit: int = 5) -> list:
 def strong_subjects(subjects: list) -> list:
     """真正代表"主要内容"的主体（发布者 / 作品 / 单集 / 系列）。"""
     return [s for s in (subjects or []) if s.get("role") in STRONG_ROLES]
+
+
+# ===================== 文字线索的「主体」识别 =====================
+# 手打一句「流浪地球2 在线观看」，真正的主体是"流浪地球2"，"在线观看"只是意图；
+# 「Python requests 库怎么安装和使用」的主体是 requests（"库"是后缀，Python 是语境）。
+# 主体找对了，检索式、渠道、打分才有着落。
+
+# 英文停用词（虚词）
+STOP_EN = set(
+    "the a an and or of to in for on with is are was were be been being this that these those it its as at by from not no but if then than so such can could would should will shall may might must have has had do does did how what why when where which who whom i you he she they we me my your his her our their us them use used using get got make made new all any some other more most very much many few own same too only also just like back even still way thing things".split()
+)
+
+# 英文泛词：出现再多也不该成为检索关键词
+GENERIC_EN = set(
+    "api app apps var www com org net io web site page info null none true false nan def class return print import self str int bool dict list obj object config configuration environment env local global default example demo hello world foo bar baz ok yes data value values type types name names user users file files main index number string second seconds minute minutes hour hours day days line lines call calls last next code codes recent module modules server servers container containers service services exit exits root home ok error errors "
+    "request response client address port host header body payload status message result example sample setting option system device state table column row field item key debug trace warning fatal panic cause reason detail context major minor patch release project package library function method variable parameter argument command script program instance operation process task job queue memory cpu disk network internet website link image photo folder directory path text size time date today now done success successful first prev right wrong each every both allow need must should would could will shall may might have has had does doing being been comes make take give see look want like well yet already always often sometimes usually really quite very more most less least enough another others "
+    "response responses request client clients header headers payload payload".split()
+)
+
+# 泛词 / 动词：出现再多也不该成为检索词，只当"意图信号"
+# （文件 / 传输 / 安装 / 在线 / 使用 / 公司 / 视频 …）
+GENERIC_ZH = set(
+    "文件 传输 安装 在线 使用 公司 视频 观看 下载 教程 方法 步骤 怎么 如何 完整版 免费 高清 资源 "
+    "软件 工具 系统 平台 页面 资料 方案 情况 内容 需求 功能 支持 提供 进行 实现 相关 方面 操作 "
+    "方式 办法 效果 性能 检索 查找 信息 东西 情况 这个 那个 一种"
+    .split()
+)
+
+# 泛词的单字集合：两个单字都是泛词时，整个词也算泛词（"文件""安装""在线"）
+GENERIC_ZH_CHARS = set("".join(GENERIC_ZH))
+
+
+# 被切碎的泛词碎片（"线观""装在"）：留着只会污染关键词
+GENERIC_FRAGMENT_CHARS = set(
+    "在线观看使用文件传输安装下载教程公司视频办法情况方式资源软件工具系统页面进行实现相关操作步骤"
+    "完整版免费高清需求功能支持提供检索查找东西这个那种方法"
+)
+
+
+def is_generic_fragment(word: str) -> bool:
+    """这个词是不是泛词被切碎的碎片？是就丢掉。"""
+    t = (word or "").strip()
+    if not t or t in GENERIC_ZH:
+        return False
+    return all(c in GENERIC_FRAGMENT_CHARS for c in t)
+
+
+def is_generic_word(word: str) -> bool:
+    """这个词是不是泛词 / 动词？泛词只能当意图信号，不许单独拿去检索。"""
+    t = (word or "").strip()
+    if not t:
+        return True
+    if t in GENERIC_ZH:
+        return True
+    if len(t) >= 2 and all(c in GENERIC_ZH_CHARS for c in t):
+        return True
+    return False
+
+
+INTENT_TAIL_RE = re.compile(
+    r"(在线观看|在线看|免费观看|免费看|在哪看|哪里看|想看哪里|高清完整版|完整版|正版|蓝光|未删减|"
+    r"怎么安装|如何安装|怎么用|如何使用|使用方法|使用教程|安装教程|安装方法|怎么下载|如何下载|"
+    r"安装|下载|资源|片源|教程|怎么|如何|怎么办|报错|错误|异常|解决|排查|修复|"
+    r"官网|官方|镜像|仓库|源码|文档|是什么|介绍|评价|推荐|区别|对比)"
+)
+
+# 英文词后面跟这些字，说明那个英文词才是主体（requests 库 → requests）
+NOUN_SUFFIX = set(
+    "库 包 插件 框架 工具 软件 客户端 应用 项目 服务 组件 模块 站点 教程 文档 源码 镜像"
+    .split()
+)
+
+# 中文 + 数字：片名 / 产品型号（流浪地球2、唐探3、ChatGPT4）
+SUBJECT_NUM_RE = re.compile(r"[\u4e00-\u9fff]{2,8}[0-9]{1,2}")
+SUBJECT_NUM_BAD_PREFIX = set(
+    "版本 第 高清 共 超 最 全 第几 更新 升级 适用 支持 兼容 剩余 倒数 前后 上下 2023 2024 2025"
+    .split()
+)
+
+ASCII_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9+#._-]{1,31}")
+
+
+def _norm_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip())
+
+
+def detect_text_subject(text: str) -> dict:
+    """从一段手打文字线索里找出主体（用户到底在问什么）。
+
+    「流浪地球2 在线观看」→ 主体是 流浪地球2，「在线观看」只是意图；
+    「Python requests 库怎么安装和使用」→ 主体是 requests，「库」是后缀提示。
+
+    返回 {"subjects": [{"word","role","score","reason"}], "context": [词...], "head": str}
+    """
+    raw = _norm_ws(text)
+    if not raw:
+        return {"subjects": [], "context": [], "head": ""}
+    # 先把"意图尾巴"摘掉：用户想干什么 ≠ 用户要找什么
+    head = INTENT_TAIL_RE.sub(" ", raw)
+    head = re.sub(r"[，,。.、:：;；!！?？]+", " ", head)
+    head = re.sub(r"\s+", " ", head).strip()
+    subjects = []
+    seen = set()
+
+    def add_sub(word: str, role: str, reason: str, score: float) -> None:
+        w = _clean(word)
+        if len(w) < 2 or not _credible_subject(w, role):
+            return
+        if w.lower() in seen:
+            return
+        seen.add(w.lower())
+        subjects.append({"word": w, "role": role, "score": score, "reason": reason})
+
+    # 1) 中文 + 数字：片名 / 产品型号（流浪地球2、唐探3）
+    if len(head) <= 24:
+        for mm in SUBJECT_NUM_RE.finditer(head):
+            cand = mm.group(0)
+            prefix = re.sub(r"[0-9]+$", "", cand)
+            if prefix in SUBJECT_NUM_BAD_PREFIX:
+                continue
+            add_sub(cand, "work", "片名/产品名", 1.0)
+
+    toks = ASCII_TOKEN_RE.findall(head)
+    zh_tail = re.findall(r"[\u4e00-\u9fff]+", head)
+
+    # 2) 英文词 + 中文后缀：requests 库 → requests
+    if toks and zh_tail and zh_tail[-1] in NOUN_SUFFIX:
+        add_sub(toks[-1], "subject", "专有名词", 0.98)
+    # 3) 英文专名：SyncPilot / FastAPI
+    if not subjects:
+        for t in toks:
+            if len(t) >= 3 and (t[:1].isupper() and any(c.isupper() for c in t[1:])):
+                add_sub(t, "subject", "英文专名", 0.96)
+                break
+    # 3b) 全小写的专名：requests / redis（跟在"库/包"后面时由规则 2 兜住）
+    if not subjects:
+        for t in reversed(toks):
+            low = t.lower()
+            if len(t) >= 4 and t.islower() and low not in STOP_EN and low not in GENERIC_EN:
+                add_sub(t, "subject", "专有名词", 0.9)
+                break
+    # 4) 头部第一个中文块：剪映 特效 → 剪映
+    if not subjects:
+        for chunk in re.split(r"[\s,，。、:：;；!！?？]+", head):
+            chunk = chunk.strip()
+            if len(chunk) < 2:
+                continue
+            if len(CJK_RE.findall(chunk)) < 2:
+                continue
+            if is_generic_word(chunk):
+                continue
+            add_sub(chunk, "subject", "主体词", 0.9)
+            break
+    # 语境词：头部里其余的英文词（Python 这种），当补充而不是主体
+    context = []
+    for t in toks:
+        if not any(s["word"].lower() == t.lower() for s in subjects) and t.lower() not in context:
+            context.append(t.lower())
+    return {"subjects": subjects, "context": context, "head": head}
+

@@ -758,6 +758,14 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"error": errors_mod.friendly(str(exc), "这个操作没能完成，请检查输入后再试")}, 400)
                 return
 
+            if path == "/api/events/preview-text":
+                data = self._json_body()
+                try:
+                    self._json(events_mod.preview_text(str(data.get("text") or "")))
+                except Exception as exc:
+                    self._json({"error": errors_mod.friendly(str(exc), "识别失败，请检查输入")}, 400)
+                return
+
             if path == "/api/events/batch":
                 ctype = self.headers.get("Content-Type") or ""
                 if "multipart/form-data" not in ctype:
@@ -867,6 +875,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 data = self._json_body()
                 try:
+                    confirm = data.get("confirm")
+                    if not isinstance(confirm, list):
+                        confirm = []
                     ev = events_mod.create_from_clue(
                         clue_type=str(data.get("clue_type") or "text"),
                         clue=str(data.get("clue") or ""),
@@ -874,6 +885,7 @@ class Handler(BaseHTTPRequestHandler):
                         priority=str(data.get("priority") or "normal"),
                         title=str(data.get("title") or ""),
                         custom=str(data.get("custom") or ""),
+                        confirm=[str(c) for c in confirm],
                     )
                 except Exception as exc:
                     self._json({"error": errors_mod.friendly(str(exc), "这个操作没能完成，请检查输入后再试")}, 400)

@@ -185,6 +185,39 @@ def _mods(intents: list) -> list:
 # 影视 / 资源类调查：只查网页类渠道，软件源（GitHub/npm/PyPI…）跟找片源毫无关系
 MEDIA_SOURCES = ("media", "bing", "cnweb", "bilibili")
 
+# 主体角色：这些词才是"用户真正要找的东西"
+SUBJECT_ROLES = ("work", "subject", "user", "channel", "series", "episode")
+
+# 影视 / 资源意图要屏蔽的渠道：软件源、代码社区跟找片源没关系
+MEDIA_BLOCK_SOURCES = (
+    "npm", "pypi", "dockerhub", "github", "gitee", "juejin", "csdn", "huggingface",
+    "pojie", "right", "chinadsl", "stackoverflow", "hackernews", "znds",
+)
+# 银行 / 岗位 / 生活类：软件包和镜像仓库没有意义
+NO_PACKAGE_SOURCES = ("npm", "pypi", "dockerhub")
+# 软件 / 技术类：影视站和智能电视论坛无关
+TECH_BLOCK_SOURCES = ("media", "znds")
+# 这些意图不给安装命令
+NO_INSTALL_INTENTS = ("media", "resource", "bank", "job", "life")
+
+# 默认展示最相关的这么多条，其余折叠在"更多结果"里
+DISPLAY_LIMIT = 30
+
+
+def allowed_sources(sources: list, intents: list) -> list:
+    """按意图筛渠道：影视类只查影视渠道，技术类躲开影视站，银行/岗位/生活类不查包仓库。"""
+    intents = list(intents or [])
+    out = [s for s in (sources or []) if s]
+    if any(i in ("media", "resource") for i in intents):
+        out = [s for s in out if s not in MEDIA_BLOCK_SOURCES]
+        if not out:
+            out = [s for s in MEDIA_SOURCES if s in PROVIDERS]
+    else:
+        out = [s for s in out if s not in TECH_BLOCK_SOURCES]
+    if any(i in ("bank", "job", "life") for i in intents):
+        out = [s for s in out if s not in NO_PACKAGE_SOURCES]
+    return out
+
 
 def _media_queries(keywords: list) -> list:
     """按主体（片名 / 账号 / 系列）拼出"哪里能看、哪里能下"的检索式。"""
@@ -227,21 +260,30 @@ def build_plan(keywords: list, raw_queries: list, forced: dict, sources: list, i
     mods = _mods(intents)
     is_media = any(i in ("media", "resource") for i in (intents or []))
     media_qs = _media_queries(keywords) if is_media else []
-    words = []
+    # 关键词分三类：主体词（片名/产品名/专名）、普通词、意图词（泛词）。
+    # 意图词只当信号，绝不单独拿去检索——"流浪/地球/在线"就是这么把片名搜没的。
+    subject_words, plain_words, context_words = [], [], []
     for k in keywords or []:
-        w = (k.get("word") if isinstance(k, dict) else str(k)).strip()
-        if w and w not in words:
-            words.append(w)
-    # 影视类只用主体词（片名 / 账号），题材词单独搜没意义
-    if is_media:
-        role_words = []
-        for k in keywords or []:
-            if isinstance(k, dict) and (k.get("role") or "") in ("work", "channel", "series", "user"):
-                w = (k.get("word") or "").strip()
-                if w and w not in role_words:
-                    role_words.append(w)
-        if role_words:
-            words = role_words
+        w = (k.get("word") if isinstance(k, dict) else str(k) or "").strip()
+        if not w:
+            continue
+        role = (k.get("role") or "").strip() if isinstance(k, dict) else ""
+        if role == "intent":
+            continue
+        if role == "context":
+            if w not in context_words:
+                context_words.append(w)
+            continue
+        bucket = subject_words if role in SUBJECT_ROLES else plain_words
+        if w not in bucket:
+            bucket.append(w)
+    words = subject_words or plain_words
+    # 主体 + 语境（requests + python）优先，命中更准
+    combos = []
+    if subject_words and context_words:
+        for s in subject_words[:2]:
+            for c in context_words[:1]:
+                combos.append(s + " " + c)
     for pid in sources or []:
         p = PROVIDERS.get(pid)
         if not p:
@@ -249,33 +291,41 @@ def build_plan(keywords: list, raw_queries: list, forced: dict, sources: list, i
         cap = p.max_queries
         qs = []
         if "keyword" in p.supports:
-            qs.extend(words[:cap])
+            qs.extend((w, "subject") for w in words[:cap])
         if "query" in p.supports:
             if media_qs:
-                qs.extend(media_qs)
+                qs.extend((q, "subject") for q in media_qs)
             else:
+                for c in combos:
+                    qs.append((c, "subject"))
                 for w in words[:3]:
                     for m in mods:
-                        qs.append(f"{w} {m}")
-            qs.extend(raw_queries)
-        qs.extend(forced.get(pid, []))
+                        qs.append((f"{w} {m}", "subject"))
+            qs.extend((q, "subject") for q in raw_queries)
+        qs.extend((q, "subject") for q in forced.get(pid, []))
         seen = set()
-        for q in qs:
+        for q, kind in qs:
             q = (q or "").strip()
             if not q or q in seen:
                 continue
             seen.add(q)
-            plan.append({"provider": pid, "query": q})
+            plan.append({"provider": pid, "query": q, "kind": kind})
             if len([x for x in plan if x["provider"] == pid]) >= cap + len(forced.get(pid, [])):
                 break
     return plan
 
 
-def _run_one(pid: str, query: str, limit: int):
+def _run_one(pid: str, query: str, limit: int, kind: str = "subject"):
     p = PROVIDERS[pid]
     try:
         hits = p.search(query, limit=limit)
-        return pid, query, [h.to_dict() for h in hits], ""
+        out = []
+        for h in hits:
+            d = h.to_dict()
+            d["query"] = query          # 溯源：这条结果是哪个查询词搜出来的
+            d["query_kind"] = kind
+            out.append(d)
+        return pid, query, out, ""
     except Exception as exc:
         return pid, query, [], f"{type(exc).__name__}: {exc}"
 
@@ -311,6 +361,8 @@ def run_collection(
             enabled = [s for s in MEDIA_SOURCES if s in PROVIDERS]
         else:
             enabled = list(PROVIDERS.keys())
+    # 渠道按意图筛：影视类挡软件源，技术类挡影视站，银行/岗位/生活类挡包仓库
+    enabled = allowed_sources(enabled, intents)
     plan = build_plan(kws, raw_queries, forced, enabled, intents)
 
     hits, errors, counts = [], {}, {}
@@ -322,7 +374,10 @@ def run_collection(
 
     pool_size = max(1, min(int(workers or MAX_WORKERS), MAX_WORKERS))
     with cf.ThreadPoolExecutor(max_workers=pool_size) as ex:
-        futures = {ex.submit(_run_one, item["provider"], item["query"], per_source_limit): item for item in plan}
+        futures = {
+            ex.submit(_run_one, item["provider"], item["query"], per_source_limit, item.get("kind", "subject")): item
+            for item in plan
+        }
         for fut in cf.as_completed(futures):
             item = futures[fut]
             try:
@@ -359,6 +414,18 @@ def run_collection(
         score_hit(h, kws, intents, w)
     hits.sort(key=lambda x: -(x.get("score") or 0))
     raw_hits = list(hits)
+    # 相关性门槛：主体词一个都没命中的结果直接丢弃，不硬凑条数。
+    # 结果太少时留几条命中泛词的兜底，别让报告空掉。
+    subject_kws = [k for k in kws if (k.get("role") or "") in SUBJECT_ROLES]
+    strong_count = 0
+    if subject_kws:
+        strong = [h for h in hits if h.get("subject_matched")]
+        weak = [h for h in hits if not h.get("subject_matched") and h.get("matched")]
+        strong_count = len(strong)
+        if len(strong) >= 5:
+            hits = strong
+        else:
+            hits = strong + weak[:5]
     hits = dedupe(hits)[:total_limit]
     for h in hits:
         h["type_label"] = TYPE_LABELS.get(h.get("type"), "其他")
@@ -378,9 +445,12 @@ def run_collection(
         "hits": hits,
         "groups": ordered_groups,
         "software": software,
+        "display_limit": DISPLAY_LIMIT,
         "stats": {
             "requests": total,
-            "raw_hits": len(hits),
+            "raw_hits": len(raw_hits),
+            "kept_hits": len(hits),
+            "strong_hits": strong_count,
             "per_source": counts,
             "errors": errors,
             "sources": enabled,
@@ -393,8 +463,8 @@ def run_collection(
 
 
 def _build_software(hits: list, keywords: list, intents: list = None) -> dict:
-    # 影视 / 资源类调查不装软件，也不给安装命令——用户要的是资源链接
-    if any(i in ("media", "resource") for i in (intents or [])):
+    # 影视 / 资源 / 银行 / 岗位 / 生活类：不装软件，也不给安装命令
+    if any(i in NO_INSTALL_INTENTS for i in (intents or [])):
         return {"installs": [], "downloads": [], "packages": []}
     installs = []
     downloads = []
