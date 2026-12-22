@@ -32,7 +32,7 @@ def analyze(clue):
     for k in flat:
         if k["word"].lower() in seen:
             continue
-        seen.add(k["word"].lower())
+        seen.add(k.lower()) if False else seen.add(k["word"].lower())
         merged.append(k)
     from app.events import _mark_intent_words
     merged = _mark_intent_words(merged[:12])
@@ -42,7 +42,22 @@ def analyze(clue):
     return ts, merged, intents
 
 
+def score(title, url, source, kws, intents=(), heat=1.0, htype="web"):
+    hit = {"title": title, "snippet": "", "heat": heat, "type": htype,
+           "source": source, "url": url, "meta": {}}
+    classify_mod.score_hit(hit, kws, list(intents), 1.0)
+    return hit
+
+
 def main():
+    ok = True
+
+    def check(cond, msg):
+        nonlocal ok
+        print(("  OK   " if cond else "  FAIL ") + msg)
+        if not cond:
+            ok = False
+
     for clue in CLUES:
         ts, kws, intents = analyze(clue)
         sources = collect_mod.allowed_sources(list(collect_mod.PROVIDERS.keys()), intents)
@@ -55,22 +70,51 @@ def main():
         print("  渠道:", sources)
         print("  检索式:", [(p["provider"], p["query"]) for p in plan][:6])
 
-    # 打分：主体词命中应该压过热度和泛词
-    kws = [
-        {"word": "流浪地球2", "score": 1.35, "role": "work"},
-        {"word": "在线观看", "score": 0.2, "role": "intent"},
-    ]
-    cases = [
-        ("流浪地球2 在线观看 完整版 - 哔哩哔哩", 4.0, "media"),
-        ("地球科普：流浪动物的一百种叫法", 1.0, "web"),
-        ("npm 包 earth-online 安装教程", 4.0, "package"),
-    ]
     print("=" * 72)
-    for title, heat, htype in cases:
-        hit = {"title": title, "snippet": "", "heat": heat, "type": htype, "source": "bing", "url": "u"}
-        classify_mod.score_hit(hit, kws, ["media"], 1.15)
-        print("  %-42s score=%.3f subject=%s" % (title[:40], hit["score"], hit.get("subject_matched")))
+    print("== 银行 / 生活类渠道屏蔽 ==")
+    bank = collect_mod.allowed_sources(list(collect_mod.PROVIDERS.keys()), ["bank"])
+    check("github" not in bank, "银行意图不含 github")
+    check("huggingface" not in bank, "银行意图不含 huggingface")
+    check("npm" not in bank and "pypi" not in bank and "dockerhub" not in bank, "银行意图不含包仓库")
+    life = collect_mod.allowed_sources(list(collect_mod.PROVIDERS.keys()), ["life"])
+    check("github" not in life, "生活意图不含 github")
+    tech = collect_mod.allowed_sources(list(collect_mod.PROVIDERS.keys()), ["tutorial"])
+    check("media" not in tech and "znds" not in tech, "技术意图不含 media / znds")
+    media = collect_mod.allowed_sources(list(collect_mod.PROVIDERS.keys()), ["media"])
+    check("npm" not in media and "github" not in media, "影视意图不含 npm / github")
+
+    print("== 英文主体词整词匹配 ==")
+    kws = [{"word": "BOCHK", "score": 1.0, "role": "subject"}]
+    check(not score("bochkov/bochk-monitor", "https://github.com/bochkov/bochk-monitor",
+                    "github", kws).get("subject_matched"), "BOCHK 不命中 bochk-monitor")
+    check(not score("bochka demo", "https://x.com/bochka", "bing", kws).get("subject_matched"),
+          "BOCHK 不命中 bochka")
+    check(bool(score("BOCHK 中银香港", "https://x.com/bochk", "bing", kws).get("subject_matched")),
+          "BOCHK 命中独立的 BOCHK")
+
+    print("== 官方仓库加权 / 镜像降权 ==")
+    kws = [{"word": "requests", "score": 1.0, "role": "subject"}]
+    repo = score("psf/requests", "https://github.com/psf/requests", "github", kws, ("tutorial",))
+    mirror = score("requests wheel", "https://huggingface.co/datasets/requests", "huggingface", kws, ("tutorial",))
+    npm = score("requests", "https://www.npmjs.com/package/requests", "npm", kws, ("tutorial",))
+    check(repo["score"] > mirror["score"], "官方仓库(%.2f) 高于镜像(%.2f)" % (repo["score"], mirror["score"]))
+    check(repo["score"] > npm["score"], "官方仓库(%.2f) 高于 npm 包(%.2f)" % (repo["score"], npm["score"]))
+
+    print("== 语境词做二次排序 ==")
+    kws = [
+        {"word": "SyncPilot", "score": 1.0, "role": "subject"},
+        {"word": "文件", "score": 0.85, "role": "intent"},
+        {"word": "传输", "score": 0.63, "role": "intent"},
+    ]
+    same_name = score("FMS SyncPilot 头追套装", "https://www.bilibili.com/video/BV1", "bilibili", kws)
+    real = score("SyncPilot 手机电脑互传大文件",
+                 "https://www.bilibili.com/video/BV2", "bilibili", kws)
+    check(real["score"] > same_name["score"],
+          "讲文件传输的(%.2f) 高于同名航模套装(%.2f)" % (real["score"], same_name["score"]))
+
+    print("\n结果：", "全部通过" if ok else "有失败项")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

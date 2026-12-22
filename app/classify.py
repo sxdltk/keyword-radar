@@ -105,16 +105,22 @@ def _is_ascii_word(word: str) -> bool:
     return bool(word) and all(ord(c) < 128 for c in word)
 
 
-def _word_hit(word: str, text: str) -> bool:
-    """整词匹配：英文词别靠子串误伤（"cat" 不该命中 "catalog"）。"""
+def _word_hit(word: str, text: str, strict: bool = False) -> bool:
+    """整词匹配：英文词别靠子串误伤（"cat" 不该命中 "catalog"）。
+
+    strict=True 用于主体词：连字符、下划线也算词的一部分，
+    所以 "BOCHK" 不会命中 "bochk-monitor" 这种衍生名。
+    """
     if not word or not text:
         return False
     wl = word.lower()
     if _is_ascii_word(word):
         try:
-            pat = r"(?<![a-z0-9])" + re.escape(wl) + r"(?![a-z0-9])"
-            if re.search(pat, text):
-                return True
+            edge = r"a-z0-9_-" if strict else r"a-z0-9"
+            pat = r"(?<![%s])" % edge + re.escape(wl) + r"(?![%s])" % edge
+            # 注意：正则没命中就到此为止，不能再掉回子串判断
+            # （原来这里漏了 return False，"BOCHK" 会命中 "bochk-monitor"）
+            return bool(re.search(pat, text))
         except Exception:
             return wl in text
     return wl in text
@@ -195,18 +201,21 @@ def score_hit(hit: dict, keywords: list, intents: list, provider_weight: float) 
             wscore = float(k.get("score", 0.5)) if isinstance(k, dict) else 0.5
         except Exception:
             wscore = 0.5
-        in_title = _word_hit(word, title)
-        in_blob = in_title or _word_hit(word, blob)
+        strict = role in SUBJECT_ROLES
+        in_title = _word_hit(word, title, strict)
+        in_blob = in_title or _word_hit(word, blob, strict)
         if not in_blob:
             continue
         matched.append(word)
-        if role in SUBJECT_ROLES:
+        if strict:
             subject_matched.append(word)
         base = (2.0 if in_title else 0.5) * wscore
-        if role in SUBJECT_ROLES:
+        if strict:
             base *= 1.5 if in_title else 1.2
         elif role == "intent":
-            base *= 0.4
+            # 泛词 / 语境词：标题命中给得比之前多一些，
+            # 用它做二次排序（同名项目之间，靠"文件/传输"这类语境词分先后）
+            base *= 0.6 if in_title else 0.4
         kw_weight += base
     score += kw_weight
     # 热度只作微调，不许盖过关键词命中
@@ -230,9 +239,16 @@ def score_hit(hit: dict, keywords: list, intents: list, provider_weight: float) 
     # URL 里就带主体词（github.com/xxx/syncpilot）：这页正是在讲它
     url_low = (hit.get("url") or "").lower()
     for w in subject_matched:
-        if _word_hit(w, url_low):
+        if _word_hit(w, url_low, True):
             score += 0.8
             break
+    # 官方仓库 / 官网加权，镜像与轮子副本降权
+    src = hit.get("source") or ""
+    if subject_matched:
+        if src in ("github", "gitlab", "gitee"):
+            score += 0.9          # 官方仓库：用户要的通常就是它
+        elif src in ("huggingface", "npm", "dockerhub"):
+            score -= 0.8          # 同名的镜像 / 轮子，不是正主
     hit["matched"] = matched
     hit["subject_matched"] = subject_matched
     hit["score"] = round(score, 4)

@@ -948,6 +948,18 @@ def _run_job_research(ev: dict, custom: str, on_progress=None, workers=None) -> 
     return result
 
 
+def _ambiguity_note(result: dict) -> str:
+    """同名项目提示：主体词命中了好几个不同的项目，提醒用户确认。"""
+    amb = (result or {}).get("ambiguous") or []
+    parts = []
+    for a in amb:
+        w = str(a.get("word") or "")
+        n = int(a.get("targets") or 0)
+        if w and n:
+            parts.append("「%s」有 %d 个同名项目" % (w, n))
+    return "；".join(parts)
+
+
 def _media_digest(ev: dict, result: dict) -> tuple:
     """影视 / 资源类报告：只给"哪里能看、哪里能下"，不出现安装命令。"""
     hits = result.get("hits") or []
@@ -977,9 +989,16 @@ def _media_digest(ev: dict, result: dict) -> tuple:
         for key, label in (("resource", "影视资源"), ("video", "视频"), ("web", "网页"), ("docs", "文档"))
         if counts.get(key)
     ) or "无"
+    per_source = stats.get("per_source") or {}
+    live_chans = [k for k, v in per_source.items() if v]
+    openable = len([h for h in hits if h.get("url")])
     lines.append("- 命中条数: %d" % len(hits))
     lines.append("- 分布: " + type_text)
-    lines.append("- 渠道: " + ", ".join((stats.get("per_source") or {}).keys()))
+    lines.append("- 渠道: " + ", ".join(live_chans) + "（%d 个渠道出了结果）" % len(live_chans))
+    lines.append("- 可直接打开的链接: %d 条" % openable)
+    amb_note = _ambiguity_note(result)
+    if amb_note:
+        lines.append("- 注意: " + amb_note + "，请确认是哪一个")
     lines.append("")
     queries = result.get("queries") or []
     if queries:
@@ -1011,8 +1030,10 @@ def _media_digest(ev: dict, result: dict) -> tuple:
             lines.append("  - " + str(it["snippet"])[:150])
     lines.append("")
     digest = "\n".join(lines)
-    summary = "找到 %d 条相关结果（%s），其中 %d 条是可直接打开的资源链接（%d 个渠道）。" % (
-        len(hits), type_text, len(res_hits), len(stats.get("per_source") or {}))
+    summary = "找到 %d 条相关结果（%s），%d 条带可直接打开的链接；其中 %d 条是网盘/磁力资源链接（%d 个渠道出了结果）。" % (
+        len(hits), type_text, openable, len(res_hits), len(live_chans))
+    if amb_note:
+        summary += " ⚠️ " + amb_note + "，请确认是哪一个。"
     top = [h.get("title") for h in (res_hits or hits)[:3]]
     if top:
         summary += " 重点：" + "；".join(str(t)[:40] for t in top)
@@ -1051,9 +1072,13 @@ def build_digest(ev: dict, result: dict) -> tuple:
     lines.append("")
     lines.append("- 线索类型: " + str(ev.get("clue_type") or "text"))
     lines.append("- 关键词: " + kw_text)
+    live_chans = [k for k, v in (stats.get("per_source") or {}).items() if v]
+    amb_note = _ambiguity_note(result)
     lines.append("- 素材条数: %d" % len(hits))
     lines.append("- 分布: " + type_text)
-    lines.append("- 渠道: " + ", ".join((stats.get("per_source") or {}).keys()))
+    lines.append("- 渠道: " + ", ".join(live_chans) + "（%d 个渠道出了结果）" % len(live_chans))
+    if amb_note:
+        lines.append("- 注意: " + amb_note + "，请确认是哪一个")
     lines.append("")
     if ev.get("clue_type") == "url" and ev.get("clue"):
         lines.append("## 线索链接")
@@ -1125,7 +1150,9 @@ def build_digest(ev: dict, result: dict) -> tuple:
     digest = "\n".join(lines)
 
     top = [h.get("title") for h in hits[:3]]
-    summary = "共 %d 条相关资料（%s），覆盖 %d 个渠道。" % (len(hits), type_text, len(stats.get("per_source") or {}))
+    summary = "共 %d 条相关资料（%s），覆盖 %d 个渠道。" % (len(hits), type_text, len(live_chans))
+    if amb_note:
+        summary += " ⚠️ " + amb_note + "，请确认是哪一个。"
     if top:
         summary += " 重点：" + "；".join(str(t)[:40] for t in top)
     rel = ev.get("related") or []

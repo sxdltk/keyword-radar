@@ -564,6 +564,13 @@ def list_events(status: str = "", limit: int = 100) -> list:
             d["related"] = json.loads(d.get("related") or "[]")
         except Exception:
             d["related"] = []
+        # intents / sources 也得跟详情接口一样是数组，
+        # 不然列表接口吐出来的是 JSON 字符串，前端一用就报错
+        for key in ("intents", "sources"):
+            try:
+                d[key] = json.loads(d.get(key) or "[]")
+            except Exception:
+                d[key] = []
         # 列表不返回大字段（报告/摘要全文/原文），详情接口再给
         d.pop("report", None)
         d.pop("digest", None)

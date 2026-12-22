@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import concurrent.futures as cf
 import re
+from urllib.parse import urlparse
 
 from app.classify import TYPE_LABELS, classify, dedupe, score_hit
 from app.config import get_settings
@@ -195,6 +196,8 @@ MEDIA_BLOCK_SOURCES = (
 )
 # 银行 / 岗位 / 生活类：软件包和镜像仓库没有意义
 NO_PACKAGE_SOURCES = ("npm", "pypi", "dockerhub")
+# 银行 / 生活类：代码仓库和模型站只会搜出同名项目（bochk-monitor 这类），也挡掉
+BANK_BLOCK_SOURCES = ("github", "gitee", "huggingface")
 # 软件 / 技术类：影视站和智能电视论坛无关
 TECH_BLOCK_SOURCES = ("media", "znds")
 # 这些意图不给安装命令
@@ -216,6 +219,8 @@ def allowed_sources(sources: list, intents: list) -> list:
         out = [s for s in out if s not in TECH_BLOCK_SOURCES]
     if any(i in ("bank", "job", "life") for i in intents):
         out = [s for s in out if s not in NO_PACKAGE_SOURCES]
+    if any(i in ("bank", "life") for i in intents):
+        out = [s for s in out if s not in BANK_BLOCK_SOURCES]
     return out
 
 
@@ -313,6 +318,52 @@ def build_plan(keywords: list, raw_queries: list, forced: dict, sources: list, i
             if len([x for x in plan if x["provider"] == pid]) >= cap + len(forced.get(pid, [])):
                 break
     return plan
+
+
+def _detect_ambiguity(hits: list, subject_kws: list) -> list:
+    """主体词命中了几个不同的项目？
+
+    「SyncPilot」这种词有好几个同名项目（不同仓库、不同站点），
+    报告里要提醒一句"请确认是哪一个"，别让人以为平台认错了。
+    """
+    out = []
+    for k in subject_kws or []:
+        word = str(k.get("word") if isinstance(k, dict) else k or "").strip()
+        if not word:
+            continue
+        targets = set()
+        for h in hits or []:
+            matched = [str(m).lower() for m in (h.get("subject_matched") or [])]
+            if word.lower() not in matched:
+                continue
+            url = h.get("url") or ""
+            try:
+                p = urlparse(url)
+                host = (p.netloc or "").lower()
+                segs = [s for s in (p.path or "").split("/") if s]
+                code_host = host in ("github.com", "gitee.com", "gitlab.com", "bitbucket.org")
+                ident = ""
+                for s in segs:
+                    low = s.lower()
+                    if not low.startswith(word.lower()):
+                        continue
+                    rest = re.sub(r"[^a-z0-9]", "", low[len(word.lower()):])
+                    # 名字基本就是这个词的才算同名项目：
+                    # 代码站上的 syncpilot / syncpilot-site 算，
+                    # 页面 URL 里的 hsbc-usa-account-guide 不算
+                    if rest and not (code_host and len(rest) <= 12):
+                        continue
+                    ident = host + "/" + s
+                    break
+                if not ident:
+                    # 只是正文里提到主体词，不是"同名项目"，不算
+                    continue
+                targets.add(ident)
+            except Exception:
+                continue
+        if len(targets) >= 3:
+            out.append({"word": word, "targets": len(targets)})
+    return out
 
 
 def _run_one(pid: str, query: str, limit: int, kind: str = "subject"):
@@ -429,6 +480,20 @@ def run_collection(
     hits = dedupe(hits)[:total_limit]
     for h in hits:
         h["type_label"] = TYPE_LABELS.get(h.get("type"), "其他")
+    # 这些意图不装软件：单条结果上的安装信息也一并抹掉
+    if any(i in NO_INSTALL_INTENTS for i in (intents or [])):
+        for h in hits:
+            meta = h.get("meta")
+            if isinstance(meta, dict) and meta.get("install"):
+                meta = dict(meta)
+                meta.pop("install", None)
+                h["meta"] = meta
+    # 渠道数按"真的出了结果"的渠道算（原来把没命中的渠道也数进去）
+    kept_counts = {}
+    for h in hits:
+        pid = h.get("source") or ""
+        kept_counts[pid] = kept_counts.get(pid, 0) + 1
+    ambiguity = _detect_ambiguity(hits, subject_kws)
 
     groups = {}
     for h in hits:
@@ -446,12 +511,14 @@ def run_collection(
         "groups": ordered_groups,
         "software": software,
         "display_limit": DISPLAY_LIMIT,
+        "ambiguous": ambiguity,
         "stats": {
             "requests": total,
             "raw_hits": len(raw_hits),
             "kept_hits": len(hits),
             "strong_hits": strong_count,
-            "per_source": counts,
+            "per_source": kept_counts,
+            "raw_per_source": counts,
             "errors": errors,
             "sources": enabled,
         },
