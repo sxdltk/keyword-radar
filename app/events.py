@@ -10,6 +10,7 @@ import uuid
 from app import cluster as cluster_mod
 from app import collect as collect_mod
 from app import content as content_mod
+from app import errors as errors_mod
 from app import job as job_mod
 from app import keywords as kw_mod
 from app import llm as llm_mod
@@ -29,6 +30,7 @@ from app.store import (
     list_event_log,
     list_events,
     mark_notification_read,
+    mark_viewed,
     update_event,
 )
 
@@ -187,11 +189,16 @@ def create_from_clue(
     title: str = "",
     custom: str = "",
     tags: list = None,
+    confirm: list = None,
 ) -> dict:
     """登记线索并立即开始自动调查。"""
     if clue_type not in ("text", "image", "url"):
         clue_type = "text"
     extracted = _extract(clue_type, clue, image_bytes)
+    # 用户在确认框里定下的关键词：直接用确认结果
+    confirmed = [str(t).strip() for t in (confirm or []) if str(t or "").strip()]
+    if confirmed:
+        extracted["keywords"] = [{"word": w, "score": 0.9, "type": "term"} for w in confirmed]
     user_words = [str(t).strip() for t in (tags or []) if str(t or "").strip()]
     if user_words:
         extracted["keywords"] = _merge_user_keywords(
@@ -321,6 +328,43 @@ def _ocr_cached(data: bytes, lang: str) -> dict:
     return ocr_mod.ocr_image_cached(data, lang)
 
 
+def preview_images(images=None, limit: int = 0) -> dict:
+    """上传后先给用户确认关键词：识别结果 + 标出低置信的词（多半识别错了）。
+
+    这一步只识别不建事件；确认后再走 create_batch。
+    """
+    images = _norm_images(images)
+    settings = get_settings()
+    lim = int(limit or settings.get("max_keywords") or 12)
+    lang = settings.get("ocr_lang") or "chi_sim+eng"
+    items = []
+    for i, (data, orig_name) in enumerate(images):
+        ocr = _ocr_cached(data, lang)
+        text = ocr.get("text") or ""
+        content, kws = extract_main_keywords(text, "image", lim)
+        items.append({
+            "index": i,
+            "name": orig_name or ("截图 %d" % (i + 1)),
+            "ocr_text": text[:1500],
+            "keywords": _mark_low(kws, ocr.get("low")),
+            "title": content.get("title") or "",
+            "intents": kw_mod.detect_intents(text),
+        })
+    return {"items": items}
+
+
+def _mark_low(kws: list, low_segments) -> list:
+    """把落在低置信词段里的关键词标出来，让人一眼看出哪个可能识别错了。"""
+    segs = [str(s.get("word") or s) for s in (low_segments or []) if str(s.get("word") or s).strip()]
+    out = []
+    for k in kws or []:
+        kk = dict(k) if isinstance(k, dict) else {"word": str(k)}
+        w = str(kk.get("word") or "")
+        kk["low"] = any((w and (w in seg or seg in w)) for seg in segs)
+        out.append(kk)
+    return out
+
+
 def create_batch(
     images=None,
     texts=None,
@@ -330,6 +374,7 @@ def create_batch(
     title: str = "",
     tags=None,
     group_tags=None,
+    confirm=None,
 ) -> dict:
     """批量登记线索：OCR -> 自动分组 -> 建事件 -> 组间双向引用 -> 并行调查。
 
@@ -348,6 +393,7 @@ def create_batch(
     lang = settings.get("ocr_lang") or "chi_sim+eng"
 
     tags = _norm_tags(tags)
+    confirm = _norm_tags(confirm)
     group_tags = [str(t).strip() for t in (group_tags or []) if str(t or "").strip()]
 
     items = []
@@ -362,6 +408,10 @@ def create_batch(
         content, kws = extract_main_keywords(text, "image", limit)
         if not kws and stem:
             kws = kw_mod.extract_keywords(stem, topn=limit) or [{"word": stem[:40], "score": 0.8, "type": "term"}]
+        # 用户在确认框里改过的词：直接用确认结果，不再用识别结果
+        confirmed = list(confirm.get(str(i)) or []) + list(confirm.get(i) or [])
+        if confirmed:
+            kws = [{"word": w, "score": 0.9, "type": "term"} for w in confirmed]
         intents = kw_mod.detect_intents(text)
         if content.get("intent"):
             intents = list(dict.fromkeys(list(intents) + [content["intent"]]))
@@ -561,9 +611,13 @@ def _investigate(eid: str, custom: str = "", batch_mode: bool = False) -> None:
                     workers=workers,
                 )
     except Exception as exc:
-        update_event(eid, status=STATUS_AWAITING, error=str(exc)[:300], stage="调查失败", progress=100)
+        # 页面只显示中文提示，原始异常写日志（时间线里也留一份）
+        add_event_log(eid, "error", "调查失败：" + str(exc)[:300])
+        update_event(eid, status=STATUS_AWAITING, error=errors_mod.friendly(str(exc), "调查失败了，请点「重新调查」"),
+                     stage="调查失败", progress=100)
         add_event_log(eid, "error", "调查失败：" + str(exc)[:200])
-        notify_mod.notify(eid, "调查失败 · " + (ev.get("title") or ""), "检索过程中出现错误：" + str(exc)[:200], kind="error")
+        notify_mod.notify(eid, "调查失败 · " + (ev.get("title") or ""),
+                        errors_mod.friendly(str(exc), "检索过程中出错了，请点「重新调查」再试一次"), kind="error")
         return
 
     digest, summary = build_digest(ev, result)
@@ -968,7 +1022,8 @@ def mark_read(eid: str) -> dict:
     ev = get_event(eid)
     if not ev:
         raise ValueError("事件不存在")
-    update_event(eid, read_at=time.time())
+    # 只是"看了一眼"：只记查看时间，不动更新时间
+    mark_viewed(eid)
     mark_notification_read()
     return get_event(eid)
 

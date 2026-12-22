@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -99,10 +100,14 @@ def _quality(text: str) -> float:
     return (len(chars) ** 0.5) * (0.4 + 0.6 * ratio)
 
 
-def _parse_tsv(raw: str) -> tuple[str, float]:
-    """解析 tesseract tsv 输出：还原行文本 + 逐词平均置信度。"""
+LOW_CONF = 75.0  # 低于这个置信度的词段，多半是识别错了
+
+
+def _parse_tsv(raw: str) -> tuple[str, float, list]:
+    """解析 tesseract tsv 输出：还原行文本 + 逐词平均置信度 + 低置信的词段。"""
     lines: list[str] = []
     confs: list[float] = []
+    low: list[dict] = []
     cur_key = None
     buf: list[str] = []
     for line in raw.splitlines()[1:]:
@@ -116,6 +121,8 @@ def _parse_tsv(raw: str) -> tuple[str, float]:
         word = parts[11].strip()
         if conf < 0 or not word:
             continue
+        if conf < LOW_CONF and len(word) >= 2:
+            low.append({"word": word, "conf": round(conf, 1)})
         key = (parts[1], parts[2], parts[3], parts[4])
         if cur_key is not None and key != cur_key:
             lines.append(" ".join(buf))
@@ -126,7 +133,7 @@ def _parse_tsv(raw: str) -> tuple[str, float]:
     if buf:
         lines.append(" ".join(buf))
     text = "\n".join(lines).strip()
-    return text, (sum(confs) / len(confs) if confs else 0.0)
+    return text, (sum(confs) / len(confs) if confs else 0.0), low
 
 
 def _suffix(data: bytes) -> str:
@@ -159,6 +166,7 @@ def _ocr_cli(data: bytes, lang: str) -> dict:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
         best_text, best_conf, best_psm = "", 0.0, 0
+        best_low: list = []
         deadline = time.time() + OCR_BUDGET
         for psm in (6, 11):
             if time.time() > deadline:
@@ -171,16 +179,18 @@ def _ocr_cli(data: bytes, lang: str) -> dict:
                 )
             except Exception:
                 continue
-            text, conf = _parse_tsv(proc.stdout.decode("utf-8", "ignore"))
+            text, conf, low = _parse_tsv(proc.stdout.decode("utf-8", "ignore"))
             score = conf if conf > 0 else min(99.0, _quality(text))
             if score > best_conf:
                 best_text, best_conf, best_psm = text, score, psm
+                best_low = low
             if best_conf >= 85:
                 break
         return {
             "ok": bool(best_text),
             "text": best_text,
             "confidence": round(best_conf, 1),
+            "low": best_low,
             "variant": "tesseract-cli",
             "psm": best_psm,
             "error": "" if best_text else "图片中未识别到文字，可改用云端视觉模型",
@@ -201,10 +211,18 @@ def ocr_image_cached(data: bytes, lang: str = "chi_sim+eng") -> dict:
     h = hashlib.sha256(data or b"").hexdigest()
     cached = get_ocr_cache(h)
     if cached:
-        return {"ok": True, "text": cached, "confidence": 0, "variant": "cache", "psm": 0, "error": ""}
+        try:
+            obj = json.loads(cached)
+            if isinstance(obj, dict) and obj.get("text"):
+                return {"ok": True, "text": obj.get("text") or "", "confidence": 0,
+                        "low": obj.get("low") or [], "variant": "cache", "psm": 0, "error": ""}
+        except Exception:
+            pass
+        # 老格式缓存（纯文本，没有低置信词）：重新识别一次，把新格式写回去
+        cached = ""
     out = ocr_image(data, lang)
     if out.get("text"):
-        set_ocr_cache(h, out["text"])
+        set_ocr_cache(h, out["text"], out.get("low"))
     return out
 
 
@@ -256,6 +274,7 @@ def ocr_image(data: bytes, lang: str = "chi_sim+eng") -> dict:
 
     text = best["text"].strip()
     confidence = 0.0
+    low: list = []
     if text:
         try:
             frame = pytesseract.image_to_data(
@@ -267,12 +286,21 @@ def ocr_image(data: bytes, lang: str = "chi_sim+eng") -> dict:
                 if str(v).lstrip("-").isdigit() and float(v) >= 0
             ]
             confidence = round(sum(vals) / len(vals), 1) if vals else 0.0
+            for w, cv in zip(frame.get("text", []), frame.get("conf", [])):
+                try:
+                    c = float(cv)
+                except (TypeError, ValueError):
+                    continue
+                ww = str(w or "").strip()
+                if ww and 0 <= c < LOW_CONF and len(ww) >= 2:
+                    low.append({"word": ww, "conf": round(c, 1)})
         except Exception:
             confidence = 0.0
     return {
         "ok": bool(text),
         "text": text,
         "confidence": confidence,
+        "low": low,
         "variant": best["variant"],
         "psm": best["psm"],
         "size": list(img.size),

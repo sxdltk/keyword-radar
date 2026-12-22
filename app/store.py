@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS events (
     hit_count INTEGER DEFAULT 0,
     related TEXT,
     batch TEXT,
-    time_hint TEXT
+    time_hint TEXT,
+    viewed_at REAL
 );
 CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -77,6 +78,7 @@ CREATE TABLE IF NOT EXISTS notifications (
     title TEXT,
     body TEXT,
     channel TEXT,
+    kind TEXT,
     status TEXT,
     created_at REAL,
     read_at REAL
@@ -157,15 +159,22 @@ def get_ocr_cache(h: str) -> str:
         return ""
 
 
-def set_ocr_cache(h: str, text: str) -> None:
+def set_ocr_cache(h: str, text: str, low: list | None = None) -> None:
+    """存 OCR 结果。低置信词一起存，缓存命中时照样能标出"识别存疑"。"""
     if not h:
         return
+    payload = text or ""
+    try:
+        # 统一用 JSON 存：老格式（纯文本）好认出来，重新识别时不会丢低置信词
+        payload = json.dumps({"text": text or "", "low": list(low or [])}, ensure_ascii=False)
+    except Exception:
+        payload = text or ""
     try:
         with _lock:
             c = conn()
             c.execute(
                 "INSERT OR REPLACE INTO ocr_cache (hash, text, created_at) VALUES (?,?,?)",
-                (h, text or "", time.time()),
+                (h, payload, time.time()),
             )
             c.commit()
     except Exception:
@@ -182,10 +191,15 @@ def init_db() -> None:
             if "hit_count" not in cols:
                 c.execute("ALTER TABLE events ADD COLUMN hit_count INTEGER DEFAULT 0")
                 c.commit()
-            for name, ddl in (("related", "TEXT"), ("batch", "TEXT"), ("time_hint", "TEXT")):
+            for name, ddl in (("related", "TEXT"), ("batch", "TEXT"), ("time_hint", "TEXT"), ("viewed_at", "REAL")):
                 if name not in cols:
                     c.execute(f"ALTER TABLE events ADD COLUMN {name} {ddl}")
                     c.commit()
+            # 通知加类型列：同一事件 + 同一类型只留一条，别把收件箱刷爆
+            ncols = [r["name"] for r in c.execute("PRAGMA table_info(notifications)").fetchall()]
+            if "kind" not in ncols:
+                c.execute("ALTER TABLE notifications ADD COLUMN kind TEXT")
+                c.commit()
             # 收藏要挂在事件上：改了关键词重查后，收藏依然跟着这个事件
             fcols = [r["name"] for r in c.execute("PRAGMA table_info(favorites)").fetchall()]
             if "event_id" not in fcols:
@@ -359,17 +373,38 @@ def add_history(kind: str, title: str = "", url: str = "", event_id: str = "",
         return int(cur.lastrowid or 0)
 
 
-def list_history(limit: int = 300, event_id: str = "") -> list:
+def list_history(limit: int = 300, event_id: str = "", offset: int = 0, q: str = "") -> list:
+    """活动记录。分页 + 关键词搜索（标题 / 详情 / 链接里找）。"""
     sql = "SELECT * FROM history_log"
     args: list = []
+    conds: list = []
     if event_id:
-        sql += " WHERE event_id=?"
+        conds.append("event_id=?")
         args.append(event_id)
-    sql += " ORDER BY at DESC LIMIT ?"
-    args.append(int(limit))
+    if q:
+        conds.append("(title LIKE ? OR detail LIKE ? OR url LIKE ?)")
+        like = "%" + str(q).strip() + "%"
+        args += [like, like, like]
+    if conds:
+        sql += " WHERE " + " AND ".join(conds)
+    sql += " ORDER BY at DESC LIMIT ? OFFSET ?"
+    args += [int(limit), max(0, int(offset))]
     with _lock:
         rows = conn().execute(sql, args).fetchall()
     return [dict(r) for r in rows]
+
+
+def count_history(q: str = "") -> int:
+    """活动记录条数（配合分页用）。"""
+    sql = "SELECT COUNT(*) AS n FROM history_log"
+    args: list = []
+    if q:
+        like = "%" + str(q).strip() + "%"
+        sql += " WHERE (title LIKE ? OR detail LIKE ? OR url LIKE ?)"
+        args += [like, like, like]
+    with _lock:
+        row = conn().execute(sql, args).fetchone()
+    return int(row["n"]) if row else 0
 
 
 def cache_page(url: str, title: str, text: str) -> None:
@@ -438,6 +473,15 @@ def create_event(**kw: Any) -> str:
         c.execute(f"INSERT INTO events({cols}) VALUES({marks})", list(fields.values()))
         c.commit()
     return eid
+
+
+def mark_viewed(eid: str) -> None:
+    """记下"看过了"的时间：不动更新时间，更新时间只跟内容变化有关。"""
+    with _lock:
+        c = conn()
+        now = time.time()
+        c.execute("UPDATE events SET viewed_at=?, read_at=? WHERE id=?", (now, now, eid))
+        c.commit()
 
 
 def update_event(eid: str, **kw: Any) -> None:
@@ -601,12 +645,30 @@ def delete_event_images(eid: str) -> None:
         c.commit()
 
 
-def create_notification(event_id: str, title: str, body: str, channel: str = "inbox") -> int:
+def create_notification(event_id: str, title: str, body: str, channel: str = "inbox",
+                        kind: str = "") -> int:
+    """写一条站内通知。
+
+    同一事件 + 同一类型只留一条：重查、重失败都更新那一条，不再往下堆。
+    """
     with _lock:
         c = conn()
+        if kind:
+            row = c.execute(
+                "SELECT id FROM notifications WHERE event_id IS ? AND kind=? AND channel=? "
+                "ORDER BY id DESC LIMIT 1",
+                (event_id, kind, channel),
+            ).fetchone()
+            if row:
+                c.execute(
+                    "UPDATE notifications SET title=?, body=?, status='unread', read_at=0, created_at=? WHERE id=?",
+                    (title, body, time.time(), row["id"]),
+                )
+                c.commit()
+                return int(row["id"])
         cur = c.execute(
-            "INSERT INTO notifications(event_id,title,body,channel,status,created_at) VALUES(?,?,?,?,?,?)",
-            (event_id, title, body, channel, "unread", time.time()),
+            "INSERT INTO notifications(event_id,title,body,channel,kind,status,created_at) VALUES(?,?,?,?,?,?,?)",
+            (event_id, title, body, channel, kind, "unread", time.time()),
         )
         c.commit()
         return int(cur.lastrowid)

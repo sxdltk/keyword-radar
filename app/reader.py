@@ -111,8 +111,13 @@ def fetch_page(url: str, timeout: float = 20.0) -> dict:
     try:
         resp = http_get(url, timeout=timeout, retries=1, cookies=cookies or None)
     except Exception as exc:
-        msg = ("抓取失败：%s: %s" % (type(exc).__name__, exc)).strip()[:220]
+        from app import errors as errors_mod
+
+        raw = ("抓取失败：%s: %s" % (type(exc).__name__, exc)).strip()[:220]
+        # 历史里给人看的是中文提示，原始异常写服务端日志
+        msg = errors_mod.friendly(raw, "这个页面没抓到，稍后再试一次")
         add_history("read_fail", url, url=url, detail=msg)
+        print("[reader] %s" % raw)
         return {"url": url, "title": "", "text": "", "cached": False, "blocked": "", "error": msg}
 
     raw = decode_html(resp)

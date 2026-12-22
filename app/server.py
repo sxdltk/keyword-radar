@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from app import auth as auth_mod
 from app import collect as collect_mod
+from app import errors as errors_mod
 from app import events as events_mod
 from app import keywords as kw_mod
 from app import llm as llm_mod
@@ -36,6 +37,7 @@ from app.config import (
 )
 from app.providers import PROVIDERS, provider_meta
 from app.store import (
+    count_history,
     create_task,
     delete_task,
     get_task,
@@ -432,7 +434,25 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(_redact_settings(get_settings()))
                 return
             if path == "/api/history":
-                # 活动记录（细粒度）+ 事件台账（所有事件，含已结案的）
+                # 活动记录（细粒度，分页 + 搜索）+ 事件台账（所有事件，含已结案的）
+                try:
+                    page = max(1, int((query.get("page") or ["1"])[0] or 1))
+                except Exception:
+                    page = 1
+                try:
+                    size = min(200, max(10, int((query.get("size") or ["40"])[0] or 40)))
+                except Exception:
+                    size = 40
+                q = str((query.get("q") or [""])[0] or "").strip()
+                entries = list_history(limit=size, offset=(page - 1) * size, q=q)
+                total = count_history(q=q)
+                # 事件还在不在：删掉的别再给"打开"按钮
+                alive = set()
+                for ev in events_mod.list_events(limit=500):
+                    alive.add(ev.get("id"))
+                for it in entries:
+                    if it.get("event_id"):
+                        it["event_exists"] = it["event_id"] in alive
                 ledger = []
                 for ev in events_mod.list_events(limit=200):
                     ledger.append({
@@ -443,9 +463,13 @@ class Handler(BaseHTTPRequestHandler):
                         "detail": "%s · %d 条资料" % (ev.get("status_label") or ev.get("status") or "",
                                                    ev.get("hit_count") or 0),
                         "at": ev.get("updated_at") or ev.get("created_at") or 0,
+                        "created_at": ev.get("created_at") or 0,
+                        "updated_at": ev.get("updated_at") or 0,
+                        "viewed_at": ev.get("viewed_at") or 0,
+                        "event_exists": True,
                     })
-                self._json({"tasks": list_tasks(), "entries": list_history(limit=300),
-                            "events": ledger})
+                self._json({"tasks": list_tasks(), "entries": entries, "events": ledger,
+                            "page": page, "size": size, "total": total, "q": q})
                 return
             if path == "/api/favorites":
                 self._json({"favorites": list_favorites()})
@@ -600,6 +624,7 @@ class Handler(BaseHTTPRequestHandler):
                         "bullets": summ.get("bullets") or [],
                         "engine": summ.get("engine") or "",
                         "preview": body[:1200],
+                        "text": body[:6000],
                         "text_len": len(body),
                         "cached": page.get("cached", False),
                         "blocked": blocked,
@@ -610,7 +635,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "not found"}, 404)
         except Exception as exc:
             traceback.print_exc()
-            self._json({"error": str(exc)}, 500)
+            self._json({"error": errors_mod.friendly(str(exc), "服务器处理这个请求时出错了，请稍后重试")}, 500)
 
     # ---------- POST ----------
     def do_POST(self):
@@ -707,6 +732,32 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"task_id": tid, "status": "running"})
                 return
 
+            if path == "/api/events/preview":
+                # 上传后先识别一次给人确认：只识别，不建事件
+                ctype = self.headers.get("Content-Type") or ""
+                if "multipart/form-data" not in ctype:
+                    self._json({"error": "需要 multipart/form-data"}, 400)
+                    return
+                if getattr(self, "_too_large", False):
+                    self._json({"error": "上传内容太大（上限 %d MB）" % (MAX_UPLOAD_BYTES // 1048576)}, 413)
+                    return
+                parts = parse_multipart(self._read_body(), ctype)
+                images = []
+                for name in ("image", "images", "file", "files"):
+                    for part in parts.get(name) or []:
+                        data = part.get("data") or b""
+                        if data:
+                            images.append({"data": data, "name": part.get("filename") or ""})
+                if not images:
+                    self._json({"error": "没有收到图片"}, 400)
+                    return
+                try:
+                    self._json(events_mod.preview_images(images=images))
+                except Exception as exc:
+                    traceback.print_exc()
+                    self._json({"error": errors_mod.friendly(str(exc), "这个操作没能完成，请检查输入后再试")}, 400)
+                return
+
             if path == "/api/events/batch":
                 ctype = self.headers.get("Content-Type") or ""
                 if "multipart/form-data" not in ctype:
@@ -752,6 +803,10 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     group_tags = []
                 try:
+                    confirm = json.loads(bfield("confirm", "{}") or "{}")
+                except Exception:
+                    confirm = {}
+                try:
                     result = events_mod.create_batch(
                         images=images,
                         texts=texts,
@@ -761,10 +816,11 @@ class Handler(BaseHTTPRequestHandler):
                         title=bfield("title", ""),
                         tags=tags,
                         group_tags=group_tags,
+                        confirm=confirm,
                     )
                 except Exception as exc:
                     traceback.print_exc()
-                    self._json({"error": str(exc)}, 400)
+                    self._json({"error": errors_mod.friendly(str(exc), "这个操作没能完成，请检查输入后再试")}, 400)
                     return
                 self._json(result)
                 return
@@ -789,6 +845,10 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception:
                         tags = []
                     try:
+                        confirm = json.loads(field("confirm", "[]") or "[]")
+                    except Exception:
+                        confirm = []
+                    try:
                         ev = events_mod.create_from_clue(
                             clue_type=field("clue_type", "image") or "image",
                             clue=field("clue", ""),
@@ -798,9 +858,10 @@ class Handler(BaseHTTPRequestHandler):
                             title=field("title", ""),
                             custom=field("custom", ""),
                             tags=tags,
+                            confirm=confirm,
                         )
                     except Exception as exc:
-                        self._json({"error": str(exc)}, 400)
+                        self._json({"error": errors_mod.friendly(str(exc), "这个操作没能完成，请检查输入后再试")}, 400)
                         return
                     self._json(ev)
                     return
@@ -815,7 +876,7 @@ class Handler(BaseHTTPRequestHandler):
                         custom=str(data.get("custom") or ""),
                     )
                 except Exception as exc:
-                    self._json({"error": str(exc)}, 400)
+                    self._json({"error": errors_mod.friendly(str(exc), "这个操作没能完成，请检查输入后再试")}, 400)
                     return
                 self._json(ev)
                 return
@@ -859,7 +920,7 @@ class Handler(BaseHTTPRequestHandler):
                         self._json({"error": "未知操作"}, 404)
                         return
                 except ValueError as exc:
-                    self._json({"error": str(exc)}, 404)
+                    self._json({"error": errors_mod.friendly(str(exc), "找不到对应的内容")}, 404)
                     return
                 self._json(ev)
                 return
@@ -994,7 +1055,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "not found"}, 404)
         except Exception as exc:
             traceback.print_exc()
-            self._json({"error": str(exc)}, 500)
+            self._json({"error": errors_mod.friendly(str(exc), "服务器处理这个请求时出错了，请稍后重试")}, 500)
 
 
 def main():

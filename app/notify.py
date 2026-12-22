@@ -46,7 +46,8 @@ def notify(event_id: str, title: str, body: str, kind: str = "info") -> dict:
     enabled = conf.get("channels") or ["inbox"]
     nid = 0
     if "inbox" in enabled:
-        nid = create_notification(event_id, title, body, "inbox")
+        # 带上类型：同一事件 + 同一类型只留一条，收件箱不再堆重复
+        nid = create_notification(event_id, title, body, "inbox", kind=kind or "info")
     if conf.get("webhook_url") and ("webhook" in enabled or "all" in enabled):
         _send_webhook(conf, event_id, title, body, kind)
     email = conf.get("email") or {}
