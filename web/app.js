@@ -160,7 +160,7 @@ function hitCard(h, idx) {
     '<button class="mini" data-act="sum">读页面</button>' +
     '<button class="mini" data-act="fav">收藏</button>' +
     '<button class="mini" data-act="copy">复制链接</button>' +
-    (INSTALLABLE_TYPES.indexOf(h.type) >= 0 ? '<button class="mini" data-act="install">安装命令</button>' : "") +
+    (INSTALLABLE_TYPES.indexOf(h.type) >= 0 && !EV.noInstall ? '<button class="mini" data-act="install">安装命令</button>' : "") +
     "</div></div>";
 }
 
@@ -1058,6 +1058,14 @@ async function deleteEvent(id, title) {
     EV.current = null;
     if (location.hash.indexOf("#/events/") === 0) location.hash = "#/events";
     await loadEvents();
+    // 右侧面板里还留着刚删掉的那份报告：清掉，或切到下一个事件
+    const box = $("#evDetail");
+    const next = (EV.list || [])[0];
+    if (next && next.id) {
+      await selectEvent(next.id);
+    } else if (box) {
+      box.innerHTML = '<div class="empty">从左侧选一个事件，查看调查过程与报告</div>';
+    }
   } catch (err) {
     toast("删除失败：" + err.message);
   }
@@ -1125,6 +1133,14 @@ async function selectEvent(id) {
 
 function renderEventDetail(ev) {
   const box = $("#evDetail");
+  // 银行 / 生活 / 影视 / 岗位类：连单条结果上的"安装命令"都不给
+  let evIntents = ev.intents;
+  if (typeof evIntents === "string") {
+    try { evIntents = JSON.parse(evIntents); } catch (e) { evIntents = []; }
+  }
+  if (!Array.isArray(evIntents)) evIntents = [];
+  EV.noInstall = evIntents.some(
+    (i) => ["media", "resource", "bank", "job", "life"].indexOf(i) >= 0);
   const report = ev.report || {};
   const hits = report.hits || [];
   const groups = report.groups || {};
@@ -1718,6 +1734,8 @@ async function poll(id) {
 
 function renderResults(task) {
   const result = task.result || {};
+  // 搜集台没有事件意图，安装命令照常给
+  EV.noInstall = false;
   S.results = result.hits || [];
   S.groups = result.groups || {};
   S.software = result.software || null;
