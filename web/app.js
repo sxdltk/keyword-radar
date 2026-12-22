@@ -9,11 +9,45 @@ const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 async function api(path, opts) {
+  opts = opts || {};
+  // 带会话 Cookie 的写操作要带自定义头（服务端校验，防跨站提交）
+  opts.headers = Object.assign({ "X-KR-Client": "1" }, opts.headers || {});
   const res = await fetch(path, opts);
   let data = {};
   try { data = await res.json(); } catch (e) { data = {}; }
-  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  if (res.status === 401 && data.need_login) {
+    location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search + location.hash);
+    throw new Error("请先登录");
+  }
+  if (!res.ok) throw new Error(friendlyError(data.error || ("HTTP " + res.status), res.status));
   return data;
+}
+
+/* 服务端的英文异常翻成中文提示；原始错误只留在服务端日志里 */
+function friendlyError(msg, status) {
+  const raw = String(msg || "");
+  const low = raw.toLowerCase();
+  const rules = [
+    ["cannot schedule new futures after interpreter shutdown", "任务中断了，请点「重新调查」再试一次"],
+    ["not all arguments converted during string formatting", "格式化出错了，请点「重新调查」再试一次"],
+    ["connection reset", "网络连接被中断，请重试"],
+    ["timed out", "请求超时了，请稍后重试"],
+    ["timeout", "请求超时了，请稍后重试"],
+    ["ssl", "证书校验失败，请检查网络代理设置"],
+    ["name or service not known", "域名解析失败，请检查网络"],
+    ["temporary failure in name resolution", "域名解析失败，请检查网络"],
+    ["no space left", "磁盘空间不足，请清理后再试"],
+    ["permission denied", "没有权限，请检查文件权限"]
+  ];
+  for (const r of rules) {
+    if (low.indexOf(r[0]) >= 0) return r[1];
+  }
+  if (status === 401) return "请先登录";
+  if (status === 403) return "没有权限执行这个操作";
+  if (status === 404) return "找不到对应的内容";
+  if (status === 429) return "操作太频繁，请稍后再试";
+  if (status >= 500) return "服务器出错了，请稍后重试";
+  return raw;
 }
 
 function esc(s) {
@@ -1765,6 +1799,12 @@ $("#saveSettings").addEventListener("click", async () => {
   } catch (err) { toast("保存失败：" + err.message); }
 });
 
+/* 退出登录 */
+$("#logoutBtn").addEventListener("click", async () => {
+  try { await api("/api/logout", { method: "POST" }); } catch (e) {}
+  location.href = "/login";
+});
+
 /* ===================== 启动 ===================== */
 async function refreshStatus() {
   const h = await api("/api/health");
@@ -1774,6 +1814,11 @@ async function refreshStatus() {
 
 (async function init() {
   try {
+    const sess = await api("/api/session").catch(() => null);
+    if (sess && sess.enabled && !sess.authenticated) {
+      location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search + location.hash);
+      return;
+    }
     await loadSources();
     await refreshStatus();
     await loadEvents();

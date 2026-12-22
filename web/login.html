@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · 关键词雷达</title>
+<style>
+  :root{
+    --bg:#0b0e14; --card:#121722; --line:#1e2635; --text:#e6ecf6;
+    --muted:#93a1b8; --accent:#4aa3ff; --err:#ff6b6b;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+    background:radial-gradient(1200px 600px at 50% -10%,#16203a 0%,var(--bg) 60%);
+    color:var(--text);
+    font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    padding:24px;
+  }
+  .box{
+    width:100%; max-width:380px; background:var(--card); border:1px solid var(--line);
+    border-radius:16px; padding:30px 28px 26px; box-shadow:0 20px 60px rgba(0,0,0,.45);
+  }
+  .logo{font-size:30px; line-height:1; margin-bottom:12px}
+  h1{font-size:19px; margin:0 0 6px; font-weight:650}
+  .sub{color:var(--muted); font-size:13px; margin-bottom:22px}
+  label{display:block; font-size:12.5px; color:var(--muted); margin:14px 0 6px}
+  input{
+    width:100%; padding:11px 13px; font-size:15px; border-radius:10px;
+    border:1px solid var(--line); background:#0d121b; color:var(--text); outline:none;
+  }
+  input:focus{border-color:#3d5a8f; box-shadow:0 0 0 3px rgba(74,163,255,.14)}
+  button{
+    width:100%; margin-top:22px; padding:12px; font-size:15px; font-weight:600;
+    border:0; border-radius:10px; background:var(--accent); color:#04121f; cursor:pointer;
+  }
+  button:disabled{opacity:.6; cursor:default}
+  .err{
+    display:none; margin-top:14px; padding:9px 12px; border-radius:9px; font-size:13px;
+    background:rgba(255,107,107,.1); border:1px solid rgba(255,107,107,.35); color:var(--err);
+  }
+  .err.on{display:block}
+  .foot{margin-top:20px; font-size:12px; color:var(--muted); text-align:center}
+</style>
+</head>
+<body>
+  <div class="box">
+    <div class="logo">◈</div>
+    <h1>关键词雷达 · Keyword Radar</h1>
+    <div class="sub">这个实例是私有的，登录后才能看事件与报告</div>
+    <form id="loginForm" autocomplete="on">
+      <label for="user">账号</label>
+      <input id="user" name="username" autocomplete="username" autofocus required>
+      <label for="pass">密码</label>
+      <input id="pass" name="password" type="password" autocomplete="current-password" required>
+      <div class="err" id="err"></div>
+      <button id="submitBtn" type="submit">登录</button>
+    </form>
+    <div class="foot">忘记密码请联系部署这台机器的人</div>
+  </div>
+<script>
+(function(){
+  var form = document.getElementById("loginForm");
+  var errBox = document.getElementById("err");
+  var btn = document.getElementById("submitBtn");
+  var next = new URLSearchParams(location.search).get("next") || "/";
+  function show(msg){
+    errBox.textContent = msg;
+    errBox.classList.add("on");
+  }
+  form.addEventListener("submit", function(e){
+    e.preventDefault();
+    errBox.classList.remove("on");
+    btn.disabled = true;
+    btn.textContent = "登录中…";
+    fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ user: document.getElementById("user").value, pass: document.getElementById("pass").value })
+    }).then(function(r){
+      return r.json().catch(function(){ return {}; }).then(function(d){ return { ok: r.ok, d: d }; });
+    }).then(function(res){
+      if (res.ok && res.d && res.d.ok) {
+        location.href = next;
+        return;
+      }
+      show((res.d && res.d.error) || "登录失败，请重试");
+      btn.disabled = false;
+      btn.textContent = "登录";
+    }).catch(function(){
+      show("连不上服务器，请检查网络");
+      btn.disabled = false;
+      btn.textContent = "登录";
+    });
+  });
+})();
+</script>
+</body>
+</html>

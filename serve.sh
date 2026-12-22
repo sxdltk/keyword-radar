@@ -3,6 +3,7 @@
 #
 # 配置方式（任选）：
 #   1. 同目录放 .kr-env 文件（内容如：export KR_DATA_DIR=/data/workspace/keyword-radar-data）
+#      登录口令单独放同级的 .kr-auth 文件（KR_AUTH_USER / KR_AUTH_PASS），两个实例共用
 #   2. 启动前 export 环境变量，例如：
 #        KR_DATA_DIR=/var/lib/kr KR_PORT=8848 KR_LITE=1 ./serve.sh
 #
@@ -11,10 +12,14 @@
 set -u
 APP="$(cd "$(dirname "$0")" && pwd)"
 
-if [ -f "$APP/.kr-env" ]; then
-  # shellcheck disable=SC1091
-  . "$APP/.kr-env"
-fi
+# 配置文件：.kr-env 是本实例的运行配置，.kr-auth 是登录口令（两个实例共用）。
+# 想换文件用 KR_ENV_FILE / KR_AUTH_FILE 指定；口令文件不在仓库里，不进 Git。
+for _cfg in "${KR_ENV_FILE:-$APP/.kr-env}" "${KR_AUTH_FILE:-$APP/.kr-auth}"; do
+  if [ -f "$_cfg" ]; then
+    # shellcheck disable=SC1091
+    . "$_cfg"
+  fi
+done
 
 DATA="${KR_DATA_DIR:-$APP/data}"
 export KR_HOST="${KR_HOST:-0.0.0.0}"

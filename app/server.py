@@ -12,6 +12,7 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from app import auth as auth_mod
 from app import collect as collect_mod
 from app import events as events_mod
 from app import keywords as kw_mod
@@ -253,15 +254,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
         for k, v in (extra_headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _json(self, obj, status: int = 200):
+    def _json(self, obj, status: int = 200, headers: dict | None = None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-        self._send(body, "application/json; charset=utf-8", status)
+        self._send(body, "application/json; charset=utf-8", status, headers)
 
     def _read_body(self) -> bytes:
         length = int(self.headers.get("Content-Length") or 0)
@@ -273,13 +277,21 @@ class Handler(BaseHTTPRequestHandler):
             return b""
         return self.rfile.read(length)
 
-    def _auth_ok(self) -> bool:
-        """可选访问口令：HTTP Basic（KR_AUTH_USER/KR_AUTH_PASS）或 X-Auth-Token（KR_AUTH_TOKEN）。"""
+    def _cookie(self, name: str) -> str:
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == name:
+                return urllib.parse.unquote(v)
+        return ""
+
+    def _auth_mode(self) -> str:
+        """这次请求用的哪种认证：none / token / basic / session（空 = 没通过）。"""
         if not AUTH_ENABLED:
-            return True
+            return "none"
         token = (self.headers.get("X-Auth-Token") or "").strip()
         if AUTH_TOKEN and hmac.compare_digest(token, AUTH_TOKEN):
-            return True
+            return "token"
         hdr = (self.headers.get("Authorization") or "").strip()
         if hdr.startswith("Basic ") and AUTH_USER:
             try:
@@ -288,19 +300,53 @@ class Handler(BaseHTTPRequestHandler):
                 raw = ""
             user, _, pwd = raw.partition(":")
             if hmac.compare_digest(user, AUTH_USER) and hmac.compare_digest(pwd, AUTH_PASS):
-                return True
-        return False
+                return "basic"
+        if auth_mod.verify_session(self._cookie(auth_mod.COOKIE_NAME)):
+            return "session"
+        return ""
+
+    def _auth_ok(self) -> bool:
+        return bool(self._auth_mode())
 
     def _auth_required(self) -> bool:
+        """没登录：接口回 401，页面跳登录页（登录后回原地址）。"""
         if self._auth_ok():
             return False
-        self._send(
-            b"401 Unauthorized\n",
-            "text/plain; charset=utf-8",
-            401,
-            {"WWW-Authenticate": 'Basic realm="Keyword Radar"'},
-        )
+        path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/api/") and path not in ("/api/login", "/api/session"):
+            self._json({"error": "请先登录", "need_login": True}, 401)
+            return True
+        if path.startswith("/static/"):
+            return True
+        nxt = urllib.parse.quote(self.path)
+        self._send(b"", "text/html; charset=utf-8", 302, {"Location": "/login?next=" + nxt})
         return True
+
+    def _csrf_ok(self) -> bool:
+        """会话 Cookie 做的写操作必须带自定义头：跨站表单发不出这个头。"""
+        if self._auth_mode() == "session":
+            return (self.headers.get("X-KR-Client") or "").strip() == "1"
+        return True
+
+    def _do_login(self):
+        """登录：账号密码对就给一个签名会话 Cookie。"""
+        data = self._json_body()
+        user = str(data.get("user") or data.get("username") or "").strip()
+        pwd = str(data.get("pass") or data.get("password") or "")
+        ip = self.client_address[0] if self.client_address else "-"
+        if not auth_mod.is_enabled():
+            self._json({"ok": True, "enabled": False})
+            return
+        if auth_mod.too_many_failures(ip):
+            self._json({"error": "失败次数太多，先歇一会儿再试"}, 429)
+            return
+        if not auth_mod.check_credentials(user, pwd):
+            auth_mod.note_failure(ip)
+            self._json({"error": "账号或密码不对"}, 401)
+            return
+        auth_mod.clear_failures(ip)
+        token = auth_mod.make_session(user)
+        self._json({"ok": True, "user": user}, 200, {"Set-Cookie": auth_mod.cookie_header(token)})
 
     def _json_body(self) -> dict:
         raw = self._read_body()
@@ -329,11 +375,19 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- GET ----------
     def do_GET(self):
-        if self._auth_required():
-            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
+        # 登录页与会话状态查询不用登录
+        if path == "/login":
+            self._static("login.html")
+            return
+        if path == "/api/session":
+            mode = self._auth_mode()
+            self._json({"enabled": auth_mod.is_enabled(), "authenticated": bool(mode), "mode": mode})
+            return
+        if self._auth_required():
+            return
         try:
             if path in ("/", "/index.html"):
                 self._static("index.html")
@@ -553,11 +607,20 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- POST ----------
     def do_POST(self):
-        if self._auth_required():
-            return
-        self._too_large = False
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if path == "/api/login":
+            self._do_login()
+            return
+        if path == "/api/logout":
+            self._json({"ok": True}, 200, {"Set-Cookie": auth_mod.clear_cookie_header()})
+            return
+        if self._auth_required():
+            return
+        if not self._csrf_ok():
+            self._json({"error": "请求校验没通过，请刷新页面重试"}, 403)
+            return
+        self._too_large = False
         try:
             if path == "/api/analyze/image":
                 ctype = self.headers.get("Content-Type") or ""
